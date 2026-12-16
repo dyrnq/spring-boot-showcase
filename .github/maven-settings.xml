@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<settings xmlns="http://maven.apache.org/SETTINGS/1.0.0"
+          xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+          xsi:schemaLocation="http://maven.apache.org/SETTINGS/1.0.0 https://maven.apache.org/xsd/settings-1.0.0.xsd">
+
+  <!--
+    CI 专用的 Maven 配置。
+
+    GitHub Actions 的 runner 出口 IP 是共享的，Maven Central 对这些 IP 限流很激进，
+    多个 job 冷启动同时拉整棵依赖树时会直接收到 429 Too Many Requests。
+
+    做法是把 Google 托管的 Maven Central 全量镜像
+    （字节级同步 repo.maven.apache.org，但不受针对 runner 共享 IP 的限流影响）
+    以独立 id 插到仓库列表最前面，作为首选下载源。
+
+    注意这里刻意不去 mirror super POM 里的 central：
+    settings 里声明的仓库会被注入到列表最前，而 super POM 的 central 排在最后，
+    正好留作兜底 —— 镜像万一缺件，还能回退到官方源。
+    如果改成 mirror central，兜底仓库反而会抢在镜像前面，429 就又回来了。
+  -->
+  <profiles>
+    <profile>
+      <id>ci-central-mirror</id>
+      <activation>
+        <activeByDefault>true</activeByDefault>
+      </activation>
+
+      <repositories>
+        <repository>
+          <id>google-central</id>
+          <name>Maven Central (Google mirror)</name>
+          <url>https://maven-central.storage-download.googleapis.com/maven2</url>
+          <releases>
+            <enabled>true</enabled>
+          </releases>
+          <snapshots>
+            <enabled>false</enabled>
+          </snapshots>
+        </repository>
+      </repositories>
+
+      <pluginRepositories>
+        <pluginRepository>
+          <id>google-central</id>
+          <name>Maven Central (Google mirror)</name>
+          <url>https://maven-central.storage-download.googleapis.com/maven2</url>
+          <releases>
+            <enabled>true</enabled>
+          </releases>
+          <snapshots>
+            <enabled>false</enabled>
+          </snapshots>
+        </pluginRepository>
+      </pluginRepositories>
+    </profile>
+  </profiles>
+</settings>

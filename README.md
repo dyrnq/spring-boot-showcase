@@ -176,6 +176,12 @@ Nginx 侧通过 `host.docker.internal` 访问宿主机上的容器，端口对�
 
 CI 配置在 `.github/workflows/e2e.yml`：按容器拆成三个 matrix job 跑，另有一个 JDK 17 / 21 的构建矩阵。
 
+Maven 依赖下载做了三层保护 —— GitHub runner 的出口 IP 是共享的，job 冷启动时很容易被 Maven Central 限流（429）：
+
+1. `.github/maven-settings.xml` 把 Google 托管的 Maven Central 全量镜像插到仓库列表**最前面**当首选源，官方源留在最后兜底；
+2. 构建矩阵串行执行（`max-parallel: 1`），后一个 job 直接命中前一个写好的 Maven 缓存，避免多个 job 同时冷启动去打仓库；
+3. 每条 mvn 命令带 wagon 重试，外加三次重跑兜底。
+
 ---
 
 ## 安全修复记录
