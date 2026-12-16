@@ -24,13 +24,6 @@
         </dependency>
 
 
-        <!--Lombok-->
-        <dependency>
-            <groupId>org.projectlombok</groupId>
-            <artifactId>lombok</artifactId>
-            <optional>true</optional>
-        </dependency>
-
         <!--版本跟随 Spring Boot 管理的版本，别在这里写死，否则会降级 logback-->
         <dependency>
             <groupId>ch.qos.logback</groupId>
@@ -73,12 +66,6 @@
 <!--                <artifactId>spring-boot-maven-plugin</artifactId>-->
 <!--                <configuration>-->
 <!--                    <executable>true</executable>-->
-<!--                    <excludes>-->
-<!--                        <exclude>-->
-<!--                            <groupId>org.projectlombok</groupId>-->
-<!--                            <artifactId>lombok</artifactId>-->
-<!--                        </exclude>-->
-<!--                    </excludes>-->
 <!--                </configuration>-->
 <!--            </plugin>-->
 <!--        </plugins>-->

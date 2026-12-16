@@ -1,14 +1,17 @@
 package com.dyrnq.sbs.okhttp;
 
 
-import lombok.extern.slf4j.Slf4j;
 import okhttp3.*;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.io.File;
 import java.io.IOException;
 
-@Slf4j
 public class MultipartPostExample {
+
+    private static final Logger log = LoggerFactory.getLogger(MultipartPostExample.class);
+
     public static void main(String[] args) {
         // 创建 OkHttpClient
         OkHttpClient client = new OkHttpClient();

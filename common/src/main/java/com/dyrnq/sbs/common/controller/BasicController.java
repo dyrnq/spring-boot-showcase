@@ -5,8 +5,9 @@ import com.dyrnq.sbs.common.dto.RequestData;
 import com.dyrnq.sbs.common.dto.ResponseDTO;
 import com.dyrnq.sbs.common.dto.ResponseData;
 import com.dyrnq.sbs.common.service.BasicService;
-import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.StringUtils;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -15,8 +16,9 @@ import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
 
 @RestController
-@Slf4j
 public class BasicController {
+
+    private static final Logger log = LoggerFactory.getLogger(BasicController.class);
 
     @Autowired
     private BasicService basicService;

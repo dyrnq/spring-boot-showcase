@@ -4,12 +4,14 @@ import com.dyrnq.sbs.common.dto.RequestDTO;
 import com.dyrnq.sbs.common.dto.RequestData;
 import com.dyrnq.sbs.common.dto.ResponseDTO;
 import com.dyrnq.sbs.common.dto.ResponseData;
-import lombok.extern.slf4j.Slf4j;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
 @Service
-@Slf4j
 public class BasicService {
+
+    private static final Logger log = LoggerFactory.getLogger(BasicService.class);
 
     public ResponseDTO<ResponseData> getMethod() {
         ResponseDTO<ResponseData> response = new ResponseDTO<>();
