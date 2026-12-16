@@ -2,7 +2,7 @@
 
 [![E2E](https://github.com/dyrnq/spring-boot-showcase/actions/workflows/e2e.yml/badge.svg)](https://github.com/dyrnq/spring-boot-showcase/actions/workflows/e2e.yml)
 
-一套跑在 **Spring Boot 3.4.3** 上的容器行为对照实验。
+一套跑在 **Spring Boot 3.4.13** 上的容器行为对照实验。
 
 同一份业务代码分别挂在 **Tomcat / Jetty / Undertow** 三种嵌入式容器上启动，配合 Nginx 反向代理与 mitmproxy 抓包，
 用来观察三种容器在协议细节上的真实差异：压缩阈值、keep-alive 行为、请求头上限、multipart 解析、转发头处理等。
@@ -15,7 +15,7 @@
 
 | 模块 | 角色 | 产物 | 默认端口 |
 |---|---|---|---|
-| `spring-boot-showcase-parent` | 父 POM，Boot 3.4.3 / JDK 17 / hutool 5.8.48 | pom | — |
+| `spring-boot-showcase-parent` | 父 POM，Boot 3.4.13 / JDK 17 / hutool 5.8.48 | pom | — |
 | `common` | 全部业务代码：Controller / DTO / Service / 文件存储 | 普通 jar | — |
 | `tomcat` | 容器 A | 可执行 fat jar | 14582 |
 | `jetty` | 容器 B（排除 tomcat starter） | 可执行 fat jar | 14581 |
@@ -141,7 +141,7 @@ Jetty 用的是语义更准确的 431，另外两个是 400。
 |---|---|---|---|
 | 超出 `max-file-size` | 413 | 413 | 413 |
 | 上传传到一半断开 | 400 | 400 | 400 |
-| part 头超过 10240 字节 | **400** | 200 | 200 |
+| part 头超过 512 字节 | **413** | 200 | 200 |
 | `Content-Transfer-Encoding: base64` 的 part | 不解码，原样落盘 | 不解码，原样落盘 | **解码后落盘** |
 
 两处值得注意的差异：
@@ -149,8 +149,31 @@ Jetty 用的是语义更准确的 431，另外两个是 400。
 - **base64 编码的 part 只有 undertow 会解码**。undertow 落盘的是解码后的内容，
   sha256 和原文件一致；tomcat / jetty 不认 `Content-Transfer-Encoding`，
   落盘的是 base64 文本本身，sha256 自然对不上。
-- **part 头长度上限只有 tomcat 有**（10240 字节，超了抛 `MultipartStream$MalformedStreamException`），
-  jetty 和 undertow 不限制。
+- **part 头长度上限只有 tomcat 有**，而且只有 512 字节，jetty 和 undertow 完全不限制。
+
+  这个上限在 **Tomcat 10.1.50**（Boot 3.4.13 带来的版本）被收紧了：
+  之前（10.1.36）是 `MultipartStream.HEADER_PART_SIZE_MAX = 10240` 字节，
+  改成 `FileUploadBase.DEFAULT_PART_HEADER_SIZE_MAX = 512`。
+  超限时抛的异常也变了：
+
+  | | Tomcat 10.1.36 | Tomcat 10.1.50 |
+  |---|---|---|
+  | 上限 | 10240 字节 | **512 字节** |
+  | 异常 | `MultipartStream$MalformedStreamException` | `SizeLimitExceededException` |
+  | Spring 归类 | `MultipartException` → 400 | `MaxUploadSizeExceededException` → **413** |
+
+  Spring 的 `StandardMultipartHttpServletRequest#handleParseFailure` 是按**异常消息文本**判断的
+  （消息里同时出现 "exceed" 和 "size" 就当成超限），所以 Tomcat 换成 `SizeLimitExceededException`
+  之后，这个场景的状态码从 400 变成了 413。
+
+  Spring Boot 3.4.13 同时新增了对应的配置项，可以把上限调回去：
+
+  ```yaml
+  server:
+    tomcat:
+      max-part-header-size: 64KB   # 默认 512B
+      max-part-count: 20          # 默认 10
+  ```
 
 > 修复前这两个场景在容器之间是不一致的：undertow 会把"上传被截断"报成 **500**，
 > tomcat 会把"part 头超限"报成 **500**。现在由 `common` 里的 `MultipartExceptionAdvice`
@@ -226,7 +249,7 @@ Maven 依赖下载做了三层保护 —— GitHub runner 的出口 IP 是共享
 
 ## 技术栈
 
-- Spring Boot 3.4.3（Spring Framework 6.2.3）
+- Spring Boot 3.4.13（Spring Framework 6.2.15）
 - JDK 17 编译，CI 同时验证 JDK 17 / 21
 - hutool 5.8.48、commons-lang3 3.22.0
 - 客户端样例：Apache HttpClient 5.7、OkHttp 4.12.0

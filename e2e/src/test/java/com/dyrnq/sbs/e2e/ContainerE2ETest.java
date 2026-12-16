@@ -199,12 +199,13 @@ class ContainerE2ETest {
                     "base64 part 落盘后的 sha256 应当是 " + expectedSha + "，实际响应: " + base64Res.body()));
 
             // ---------- part 头超长 ----------
-            // 实测差异（见 README）：tomcat 的 part 头上限 10240 字节，超了返回 400；jetty / undertow 不限
+            // 实测差异（见 README）：tomcat 的 part 头上限只有 512 字节，超了抛 SizeLimitExceededException，
+            // 被 Spring 归一成 MaxUploadSizeExceededException → 413；jetty / undertow 不限
             Multipart bigHeader = new Multipart().fileWithBigHeader("file", "big-header.txt", 20 * 1024);
             HttpResponse<String> bigHeaderRes = app.post("/upload", bigHeader.contentType(), bigHeader.build());
-            int expectedPartHeaderStatus = "tomcat".equals(module) ? 400 : 200;
+            int expectedPartHeaderStatus = "tomcat".equals(module) ? 413 : 200;
             checks.add(() -> assertEquals(expectedPartHeaderStatus, bigHeaderRes.statusCode(),
-                    "part 头超过 10240 字节时的状态码，响应体: " + bigHeaderRes.body()));
+                    "part 头超过上限时的状态码，响应体: " + bigHeaderRes.body()));
 
             assertAll(module, checks);
         }
@@ -231,6 +232,26 @@ class ContainerE2ETest {
                             "超过 max-file-size 应当返回 413，响应体: " + response.body()),
                     () -> assertTrue(response.body().contains("超过大小限制"),
                             "应当返回统一的错误提示，响应体: " + response.body())));
+        }
+    }
+
+    /**
+     * tomcat 的 part 头上限可以通过 {@code server.tomcat.max-part-header-size} 调大。
+     *
+     * <p>Tomcat 10.1.50 把默认值从 10240 字节收紧到了 512 字节，
+     * 调大之后 20KB 的 part 头就能正常上传。</p>
+     */
+    @ParameterizedTest(name = "[{0}] part 头上限可配置")
+    @MethodSource("containers")
+    void partHeaderSizeLimit(String module) throws Exception {
+        try (ContainerApp app = ContainerApp.launch(module,
+                "--server.tomcat.max-part-header-size=64KB")) {
+            Multipart bigHeader = new Multipart().fileWithBigHeader("file", "big-header.txt", 20 * 1024);
+            HttpResponse<String> res = app.post("/upload", bigHeader.contentType(), bigHeader.build());
+
+            org.junit.jupiter.api.Assertions.assertAll(module + " part 头上限可调", List.of(
+                    () -> assertEquals(200, res.statusCode(),
+                            "把 part 头上限调到 64KB 后，20KB 的 part 头应当能上传，响应体: " + res.body())));
         }
     }
 
