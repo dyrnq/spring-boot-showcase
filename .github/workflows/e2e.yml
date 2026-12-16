@@ -1,0 +1,66 @@
+name: E2E
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build (JDK ${{ matrix.jdk }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # 项目以 JDK 17 为目标编译，同时确认在新版 JDK 上也能正常构建
+        jdk: [ '17', '21' ]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK ${{ matrix.jdk }}
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ matrix.jdk }}
+          cache: maven
+
+      # CI 上直接用 runner 自带的 mvn，避免 mvnw 每次都要从远端镜像下载发行包
+      - name: Package
+        run: mvn -B -ntp clean package -DskipTests
+
+  e2e:
+    name: E2E (${{ matrix.container }})
+    needs: build
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # 按容器拆开跑，哪个容器出问题一眼就能看出来
+        container: [ tomcat, jetty, undertow ]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+
+      # e2e 模块依赖 tomcat/jetty/undertow 三个模块，必须跑到 verify 阶段，
+      # 否则它们的可执行 jar 还没打出来，测试找不到 jar
+      - name: Run E2E against ${{ matrix.container }}
+        run: mvn -B -ntp verify -pl e2e -am -De2e.container=${{ matrix.container }}
+
+      - name: Upload surefire reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: surefire-${{ matrix.container }}
+          path: e2e/target/surefire-reports/
+          if-no-files-found: ignore

@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns="http://maven.apache.org/POM/4.0.0"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+    <parent>
+        <groupId>com.dyrnq.spring-boot-showcase</groupId>
+        <artifactId>spring-boot-showcase-parent</artifactId>
+        <version>0.0.1-SNAPSHOT</version>
+        <relativePath>../pom.xml</relativePath>
+    </parent>
+
+    <artifactId>e2e</artifactId>
+    <name>e2e</name>
+    <description>End-to-end tests against the packaged tomcat/jetty/undertow applications</description>
+
+    <dependencies>
+        <!--
+            声明这三个模块有两个目的：
+              1. 让 Maven 保证它们在本模块之前完成 package，target/*.jar 一定已经生成；
+              2. 让 `mvn verify -pl e2e -am` 能够带上它们。
+            这三个模块产出的是 Spring Boot fat jar，业务类都放在 BOOT-INF/ 下，
+            在测试类路径上不会暴露任何可加载的 class，因此不会污染测试运行时。
+        -->
+        <dependency>
+            <groupId>${project.groupId}</groupId>
+            <artifactId>tomcat</artifactId>
+            <version>${project.version}</version>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>${project.groupId}</groupId>
+            <artifactId>jetty</artifactId>
+            <version>${project.version}</version>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>${project.groupId}</groupId>
+            <artifactId>undertow</artifactId>
+            <version>${project.version}</version>
+            <scope>test</scope>
+        </dependency>
+    </dependencies>
+
+    <build>
+        <plugins>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-surefire-plugin</artifactId>
+                <configuration>
+                    <systemPropertyVariables>
+                        <!-- 用来定位 ../<module>/target/<module>-<version>.jar -->
+                        <e2e.version>${project.version}</e2e.version>
+                    </systemPropertyVariables>
+                </configuration>
+            </plugin>
+        </plugins>
+    </build>
+
+</project>

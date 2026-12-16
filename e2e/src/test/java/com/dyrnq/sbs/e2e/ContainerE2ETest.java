@@ -1,0 +1,191 @@
+package com.dyrnq.sbs.e2e;
+
+import org.junit.jupiter.api.function.Executable;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
+
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.ArrayList;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.stream.Stream;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * 针对 tomcat / jetty / undertow 三个模块的端到端测试。
+ *
+ * <p>测试直接启动各模块打出来的可执行 jar（和 {@code scripts/} 下的手工验证脚本跑的是同一份产物），
+ * 通过真实的 HTTP 请求验证接口行为，确保三个容器的对外表现一致。</p>
+ *
+ * <p>可以用 {@code -De2e.container=tomcat,jetty} 只跑指定的容器，
+ * CI 里按容器拆成 matrix job。</p>
+ */
+class ContainerE2ETest {
+
+    private static final List<String> ALL_CONTAINERS = List.of("tomcat", "jetty", "undertow");
+
+    static Stream<String> containers() {
+        String selected = System.getProperty("e2e.container", System.getenv("E2E_CONTAINER"));
+        List<String> selectedModules = (selected == null || selected.isBlank())
+                ? ALL_CONTAINERS
+                : Stream.of(selected.split(",")).map(String::trim).filter(s -> !s.isEmpty()).toList();
+
+        for (String module : selectedModules) {
+            assertTrue(ALL_CONTAINERS.contains(module), "未知的容器模块: " + module);
+        }
+        return selectedModules.stream();
+    }
+
+    @ParameterizedTest(name = "[{0}] 容器对外行为一致")
+    @MethodSource("containers")
+    void containerContract(String module) throws Exception {
+        try (ContainerApp app = ContainerApp.launch(module)) {
+            List<Executable> checks = new ArrayList<>();
+
+            // ---------- 基础接口 ----------
+            HttpResponse<String> get = app.get("/get");
+            checks.add(() -> assertEquals(200, get.statusCode(), "GET /get"));
+            checks.add(() -> assertEquals("spring-boot/" + module,
+                    get.headers().firstValue("Server").orElse(null), "Server 响应头应标识容器"));
+            checks.add(() -> assertTrue(get.body().contains("\"metaData\":\"success\""),
+                    "GET /get 响应体: " + get.body()));
+
+            HttpResponse<String> hello = app.get("/hello/2048");
+            checks.add(() -> assertEquals(200, hello.statusCode(), "GET /hello/2048"));
+            checks.add(() -> assertEquals(2048, hello.body().length(), "GET /hello/2048 的响应体长度"));
+
+            // ---------- 压缩 ----------
+            // 实测差异（见 README）：tomcat/jetty 在 >= 2048 字节时压缩，undertow 要 > 2048
+            int gzipThreshold = "undertow".equals(module) ? 2049 : 2048;
+            HttpResponse<byte[]> belowThreshold = app.getBytes("/hello/" + (gzipThreshold - 1), "Accept-Encoding", "gzip");
+            checks.add(() -> assertTrue(belowThreshold.headers().firstValue("Content-Encoding").isEmpty(),
+                    gzipThreshold - 1 + " 字节的响应不应被压缩"));
+            HttpResponse<byte[]> atThreshold = app.getBytes("/hello/" + gzipThreshold, "Accept-Encoding", "gzip");
+            checks.add(() -> assertEquals("gzip",
+                    atThreshold.headers().firstValue("Content-Encoding").orElse(null),
+                    gzipThreshold + " 字节的响应应当被压缩"));
+
+            // ---------- JSON ----------
+            HttpResponse<String> post = app.post("/post", "application/json",
+                    "{\"source\":\"e2e\",\"data\":{\"field1\":\"中文\",\"field2\":42}}".getBytes(StandardCharsets.UTF_8));
+            checks.add(() -> assertEquals(200, post.statusCode(), "POST /post"));
+            checks.add(() -> assertTrue(post.body().contains("\"field1\":\"中文\""), "POST /post 响应体: " + post.body()));
+            checks.add(() -> assertTrue(post.body().contains("\"field2\":42"), "POST /post 响应体: " + post.body()));
+
+            // 缺少 data 字段应当返回 400，而不是 NPE 导致的 500
+            HttpResponse<String> postWithoutData = app.post("/post", "application/json",
+                    "{\"source\":\"e2e\"}".getBytes(StandardCharsets.UTF_8));
+            checks.add(() -> assertEquals(400, postWithoutData.statusCode(), "POST /post 缺少 data 字段"));
+
+            // ---------- 表单 / 模型绑定 ----------
+            HttpResponse<String> form = app.post("/user/add", "application/x-www-form-urlencoded; charset=UTF-8",
+                    "name=中文&age=11&address=地址&phone=136999999&remark=备注".getBytes(StandardCharsets.UTF_8));
+            checks.add(() -> assertEquals(200, form.statusCode(), "POST /user/add"));
+            checks.add(() -> assertTrue(form.body().contains("中文"), "POST /user/add 响应体: " + form.body()));
+
+            HttpResponse<String> body = app.post("/user/add-body", "application/json; charset=UTF-8",
+                    "{\"name\":\"中文\",\"address\":\"地址\"}".getBytes(StandardCharsets.UTF_8));
+            checks.add(() -> assertEquals(200, body.statusCode(), "POST /user/add-body"));
+            checks.add(() -> assertTrue(body.body().contains("中文"), "POST /user/add-body 响应体: " + body.body()));
+
+            // ---------- 转发头 ----------
+            HttpResponse<String> ip = app.get("/ip",
+                    "X-Forwarded-For", "203.0.113.195",
+                    "X-Forwarded-Proto", "https");
+            checks.add(() -> assertEquals(200, ip.statusCode(), "GET /ip"));
+            checks.add(() -> assertEquals("CustomValue",
+                    ip.headers().firstValue("X-Custom-Header").orElse(null), "X-Custom-Header"));
+            checks.add(() -> assertEquals("203.0.113.195",
+                    ip.headers().firstValue("X-Remote-Addr").orElse(null),
+                    "ForwardedHeaderFilter 应当把 X-Forwarded-For 写进 remoteAddr"));
+            checks.add(() -> assertEquals("https",
+                    ip.headers().firstValue("X-Scheme").orElse(null),
+                    "ForwardedHeaderFilter 应当把 X-Forwarded-Proto 写进 scheme"));
+
+            // ---------- 文件上传 / 下载 / 删除 ----------
+            byte[] content = "sbs-e2e-content".getBytes(StandardCharsets.UTF_8);
+            Multipart upload = new Multipart().file("file", "e2e-upload.txt", content);
+            HttpResponse<String> uploaded = app.post("/upload", upload.contentType(), upload.build());
+            checks.add(() -> assertEquals(200, uploaded.statusCode(), "POST /upload 响应体: " + uploaded.body()));
+
+            HttpResponse<String> files = app.get("/files");
+            checks.add(() -> assertEquals(200, files.statusCode(), "GET /files"));
+            checks.add(() -> assertTrue(files.body().contains("e2e-upload.txt"), "GET /files 响应体: " + files.body()));
+
+            HttpResponse<String> download = app.get("/files/e2e-upload.txt");
+            checks.add(() -> assertEquals(200, download.statusCode(), "GET /files/e2e-upload.txt"));
+            checks.add(() -> assertEquals("sbs-e2e-content", download.body(), "下载到的文件内容"));
+
+            HttpResponse<String> deleted = app.delete("/files/e2e-upload.txt");
+            checks.add(() -> assertEquals(200, deleted.statusCode(), "DELETE /files/e2e-upload.txt 响应体: " + deleted.body()));
+
+            HttpResponse<String> downloadAgain = app.get("/files/e2e-upload.txt");
+            checks.add(() -> assertEquals(404, downloadAgain.statusCode(), "删除之后再下载应当返回 404"));
+
+            // ---------- 路径穿越防护 ----------
+            Multipart evil = new Multipart().file("file", "../e2e-escape.txt", content);
+            HttpResponse<String> escaped = app.post("/upload", evil.contentType(), evil.build());
+            checks.add(() -> assertEquals(400, escaped.statusCode(),
+                    "带路径分隔符的文件名应当被拒绝，响应体: " + escaped.body()));
+            Path escapedFile = app.workDir().resolve("e2e-escape.txt");
+            checks.add(() -> assertFalse(Files.exists(escapedFile),
+                    "路径穿越的文件不应写到 uploads/ 之外: " + escapedFile));
+
+            // ---------- multipart part 缺失 ----------
+            Multipart withoutFile = new Multipart().text("token", "my_token").text("sign", "my_sign");
+            HttpResponse<String> missingFile = app.post("/upload-part", withoutFile.contentType(), withoutFile.build());
+            checks.add(() -> assertEquals(400, missingFile.statusCode(),
+                    "缺少 file part 时应当返回 400，响应体: " + missingFile.body()));
+
+            // ---------- multipart part 齐全 ----------
+            byte[] payload = "sbs-e2e-part-payload".getBytes(StandardCharsets.UTF_8);
+            Multipart part = new Multipart()
+                    .text("token", "my_token中文")
+                    .text("sign", "my_sign")
+                    .file("file", "e2e-part.bin", payload);
+            HttpResponse<String> partRes = app.post("/upload-part", part.contentType(), part.build());
+            checks.add(() -> assertEquals(200, partRes.statusCode(), "POST /upload-part 响应体: " + partRes.body()));
+            checks.add(() -> assertTrue(partRes.body().contains(sha256Hex(payload)),
+                    "响应里应当包含上传内容的 sha256: " + partRes.body()));
+
+            Multipart partJson = new Multipart()
+                    .json("json", "{\"token\":\"my_token中文\",\"sign\":\"my_sign\"}")
+                    .file("file", "e2e-part-json.bin", payload);
+            HttpResponse<String> partJsonRes = app.post("/upload-part-json", partJson.contentType(), partJson.build());
+            checks.add(() -> assertEquals(200, partJsonRes.statusCode(),
+                    "POST /upload-part-json 响应体: " + partJsonRes.body()));
+            checks.add(() -> assertTrue(partJsonRes.body().contains("my_token中文"),
+                    "响应里应当回显 json part 中的 token: " + partJsonRes.body()));
+
+            // ---------- 请求头上限 ----------
+            // 实测差异（见 README）：jetty 用 431，其余两个容器用 400
+            int expectedHeaderStatus = "jetty".equals(module) ? 431 : 400;
+            String hugeHeader = "x".repeat(64 * 1024);
+            HttpResponse<String> huge = app.get("/get", "X-Huge", hugeHeader);
+            checks.add(() -> assertEquals(expectedHeaderStatus, huge.statusCode(),
+                    "超过 max-http-request-header-size 的请求头应当被拒绝"));
+
+            assertAll(module, checks);
+        }
+    }
+
+    private static void assertAll(String module, List<Executable> checks) {
+        org.junit.jupiter.api.Assertions.assertAll(module + " 容器端到端校验", checks);
+    }
+
+    private static String sha256Hex(byte[] data) {
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(data));
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+}

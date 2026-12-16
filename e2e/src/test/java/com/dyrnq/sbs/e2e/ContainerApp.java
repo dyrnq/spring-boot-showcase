@@ -1,0 +1,217 @@
+package com.dyrnq.sbs.e2e;
+
+import java.io.IOException;
+import java.net.ServerSocket;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.time.Duration;
+import java.util.Comparator;
+import java.util.concurrent.TimeUnit;
+import java.util.stream.Stream;
+
+/**
+ * 以子进程方式启动某个容器模块打包出来的可执行 jar，并提供 HTTP 访问能力。
+ *
+ * <p>每个实例跑在独立的临时工作目录里，{@code uploads/} 也会落在那里，
+ * 不会污染仓库目录。</p>
+ */
+final class ContainerApp implements AutoCloseable {
+
+    private static final Duration READY_TIMEOUT = Duration.ofSeconds(120);
+
+    private final String module;
+    private final Process process;
+    private final int port;
+    private final Path workDir;
+    private final Path logFile;
+    private final HttpClient client;
+
+    private ContainerApp(String module, Process process, int port, Path workDir, Path logFile) {
+        this.module = module;
+        this.process = process;
+        this.port = port;
+        this.workDir = workDir;
+        this.logFile = logFile;
+        this.client = HttpClient.newBuilder()
+                .followRedirects(HttpClient.Redirect.NEVER)
+                .connectTimeout(Duration.ofSeconds(10))
+                .build();
+    }
+
+    /**
+     * 启动容器，等待其就绪。
+     */
+    static ContainerApp launch(String module) throws Exception {
+        Path jar = locateJar(module);
+        Path workDir = Files.createTempDirectory("sbs-e2e-" + module + "-");
+        Path logFile = workDir.resolve("app.log");
+        int port = freePort();
+
+        String java = Paths.get(System.getProperty("java.home"), "bin", "java").toString();
+        ProcessBuilder builder = new ProcessBuilder(java, "-jar", jar.toAbsolutePath().toString(),
+                "--server.port=" + port,
+                "--server.address=127.0.0.1");
+        builder.directory(workDir.toFile());
+        builder.redirectErrorStream(true);
+        builder.redirectOutput(logFile.toFile());
+
+        ContainerApp app = new ContainerApp(module, builder.start(), port, workDir, logFile);
+        try {
+            app.awaitReady();
+        } catch (Exception e) {
+            app.close();
+            throw e;
+        }
+        return app;
+    }
+
+    private void awaitReady() throws Exception {
+        long deadline = System.nanoTime() + READY_TIMEOUT.toNanos();
+        while (System.nanoTime() < deadline) {
+            if (!process.isAlive()) {
+                throw new IllegalStateException("容器进程已退出: " + module + "\n" + readLog());
+            }
+            try {
+                HttpResponse<String> response = client.send(
+                        HttpRequest.newBuilder(uri("/get")).timeout(Duration.ofSeconds(3)).GET().build(),
+                        HttpResponse.BodyHandlers.ofString());
+                if (response.statusCode() == 200) {
+                    return;
+                }
+            } catch (IOException e) {
+                // 端口还没监听，继续等
+            }
+            Thread.sleep(200);
+        }
+        throw new IllegalStateException("等待容器启动超时: " + module + "\n" + readLog());
+    }
+
+    HttpResponse<String> get(String path, String... headers) throws Exception {
+        HttpRequest.Builder builder = HttpRequest.newBuilder(uri(path)).timeout(Duration.ofSeconds(30)).GET();
+        applyHeaders(builder, headers);
+        return client.send(builder.build(), HttpResponse.BodyHandlers.ofString());
+    }
+
+    HttpResponse<byte[]> getBytes(String path, String... headers) throws Exception {
+        HttpRequest.Builder builder = HttpRequest.newBuilder(uri(path)).timeout(Duration.ofSeconds(30)).GET();
+        applyHeaders(builder, headers);
+        return client.send(builder.build(), HttpResponse.BodyHandlers.ofByteArray());
+    }
+
+    HttpResponse<String> post(String path, String contentType, byte[] body, String... headers) throws Exception {
+        HttpRequest.Builder builder = HttpRequest.newBuilder(uri(path)).timeout(Duration.ofSeconds(60));
+        if (contentType != null) {
+            builder.header("Content-Type", contentType);
+        }
+        applyHeaders(builder, headers);
+        builder.POST(HttpRequest.BodyPublishers.ofByteArray(body));
+        return client.send(builder.build(), HttpResponse.BodyHandlers.ofString());
+    }
+
+    HttpResponse<String> delete(String path, String... headers) throws Exception {
+        HttpRequest.Builder builder = HttpRequest.newBuilder(uri(path)).timeout(Duration.ofSeconds(30)).DELETE();
+        applyHeaders(builder, headers);
+        return client.send(builder.build(), HttpResponse.BodyHandlers.ofString());
+    }
+
+    private static void applyHeaders(HttpRequest.Builder builder, String[] headers) {
+        for (int i = 0; i + 1 < headers.length; i += 2) {
+            builder.header(headers[i], headers[i + 1]);
+        }
+    }
+
+    URI uri(String path) {
+        return URI.create("http://127.0.0.1:" + port + path);
+    }
+
+    Path workDir() {
+        return workDir;
+    }
+
+    String module() {
+        return module;
+    }
+
+    private String readLog() {
+        try {
+            return Files.isRegularFile(logFile) ? Files.readString(logFile, StandardCharsets.UTF_8) : "(没有日志)";
+        } catch (IOException e) {
+            return "(读取日志失败: " + e.getMessage() + ")";
+        }
+    }
+
+    /**
+     * 定位容器模块打出来的可执行 jar。
+     *
+     * <p>依次尝试：显式指定的应用目录 → 仓库根目录（IDE 直接跑测试时的 cwd）→
+     * maven 模块目录（surefire 的默认 cwd）。</p>
+     */
+    private static Path locateJar(String module) {
+        String version = System.getProperty("e2e.version", "0.0.1-SNAPSHOT");
+        String jarName = module + "-" + version + ".jar";
+
+        String appsDir = System.getProperty("e2e.apps.dir");
+        if (appsDir != null && !appsDir.isBlank()) {
+            Path candidate = Paths.get(appsDir).resolve(jarName);
+            if (Files.isRegularFile(candidate)) {
+                return candidate;
+            }
+        }
+
+        Path fromRoot = Paths.get(module, "target", jarName);
+        if (Files.isRegularFile(fromRoot)) {
+            return fromRoot;
+        }
+
+        Path fromModule = Paths.get("..", module, "target", jarName);
+        if (Files.isRegularFile(fromModule)) {
+            return fromModule;
+        }
+
+        throw new IllegalStateException("找不到 " + module + " 的可执行 jar: " + jarName);
+    }
+
+    private static int freePort() throws IOException {
+        try (ServerSocket socket = new ServerSocket(0)) {
+            socket.setReuseAddress(true);
+            return socket.getLocalPort();
+        }
+    }
+
+    private static void deleteRecursively(Path root) {
+        if (!Files.exists(root)) {
+            return;
+        }
+        try (Stream<Path> paths = Files.walk(root)) {
+            paths.sorted(Comparator.reverseOrder()).forEach(path -> {
+                try {
+                    Files.deleteIfExists(path);
+                } catch (IOException ignored) {
+                    // 删不掉就留给临时目录清理
+                }
+            });
+        } catch (IOException ignored) {
+            // 忽略
+        }
+    }
+
+    @Override
+    public void close() {
+        process.destroy();
+        try {
+            if (!process.waitFor(15, TimeUnit.SECONDS)) {
+                process.destroyForcibly();
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            process.destroyForcibly();
+        }
+        deleteRecursively(workDir);
+    }
+}
