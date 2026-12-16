@@ -1,1 +1,203 @@
 # spring-boot-showcase
+
+[![E2E](https://github.com/dyrnq/spring-boot-showcase/actions/workflows/e2e.yml/badge.svg)](https://github.com/dyrnq/spring-boot-showcase/actions/workflows/e2e.yml)
+
+一套跑在 **Spring Boot 3.4.3** 上的容器行为对照实验。
+
+同一份业务代码分别挂在 **Tomcat / Jetty / Undertow** 三种嵌入式容器上启动，配合 Nginx 反向代理与 mitmproxy 抓包，
+用来观察三种容器在协议细节上的真实差异：压缩阈值、keep-alive 行为、请求头上限、multipart 解析、转发头处理等。
+
+> 这是一个**实验床**，不是业务应用。所有代码都写在能跑通的前提下，没有做过生产级加固。
+
+---
+
+## 模块结构
+
+| 模块 | 角色 | 产物 | 默认端口 |
+|---|---|---|---|
+| `spring-boot-showcase-parent` | 父 POM，Boot 3.4.3 / JDK 17 / hutool 5.8.35 | pom | — |
+| `common` | 全部业务代码：Controller / DTO / Service / 文件存储 | 普通 jar | — |
+| `tomcat` | 容器 A | 可执行 fat jar | 14582 |
+| `jetty` | 容器 B（排除 tomcat starter） | 可执行 fat jar | 14581 |
+| `undertow` | 容器 C（排除 tomcat starter）+ Undertow 专属调优 | 可执行 fat jar | 14583 |
+| `httpclient` | HttpClient5 / OkHttp4 两个 multipart 客户端样例 | 普通 jar | — |
+| `e2e` | 端到端测试，真实启动上面三个容器的可执行 jar | 仅测试 | 随机端口 |
+
+三个容器模块的代码**完全一致**（各只有一个 `App.java`），差异全部来自 `application.yml` 与容器 starter 依赖。
+这是这个项目能做公平对比的前提。
+
+`common` 里的 `spring-boot-starter-web` 声明为 `provided`：容器由使用方决定，`common` 不该替别人选。
+
+```
+spring-boot-showcase
+├── common/          # 业务代码（三个容器共用）
+├── tomcat/          # 容器 A
+├── jetty/           # 容器 B
+├── undertow/        # 容器 C
+├── httpclient/      # 客户端样例
+├── e2e/             # 端到端测试
+├── scripts/         # 手工验证脚本 + 测试用 html 页面
+└── uploads/         # 文件存储目录（运行时生成，已在 .gitignore 中）
+```
+
+---
+
+## 快速开始
+
+```bash
+# 打包全部模块
+./build.sh                 # 等价于 ./mvnw clean package -DskipTests
+
+# 跑端到端测试（会真实启动三个容器，约 15 秒）
+./mvnw clean verify
+
+# 只跑某一个容器
+./mvnw clean verify -pl e2e -am -De2e.container=undertow
+
+# 单独启动某个容器
+java -jar tomcat/target/tomcat-0.0.1-SNAPSHOT.jar
+java -jar jetty/target/jetty-0.0.1-SNAPSHOT.jar
+java -jar undertow/target/undertow-0.0.1-SNAPSHOT.jar
+```
+
+> `e2e` 模块依赖 tomcat/jetty/undertow 三个模块，所以必须跑到 `verify` 阶段，
+> 否则它们的可执行 jar 还没打出来，测试找不到 jar。用 `mvn test -pl e2e` 会直接报依赖找不到。
+
+---
+
+## 接口清单
+
+| 端点 | 方法 | 参数绑定 | 验证点 |
+|---|---|---|---|
+| `/get` | GET | — | 基本链路，固定 JSON 响应 |
+| `/post` | POST | `@RequestBody RequestDTO<RequestData>` | JSON 请求体；缺 `data` 字段返回 400 |
+| `/hello/{length}` | GET | `@PathVariable int` | 返回 length 个 `0`，用于探测**压缩阈值** |
+| `/user/add` | POST | `@ModelAttribute` | form-urlencoded 与 multipart 表单，含中文 |
+| `/user/add-body` | POST | `@RequestBody` | JSON 请求体 |
+| `/ip` | GET | — | 回显 `X-Forwarded-For/Proto`，并回写自定义头，供 Nginx `proxy_hide_header` 验证 |
+| `/upload` | POST | `@RequestParam("file")` | 文件落盘到 `uploads/`，同名报错 |
+| `/files` | GET | — | 文件列表 |
+| `/files/{filename}` | GET | `@PathVariable` | 下载文件 |
+| `/files/{filename}` | DELETE | `@PathVariable` | 删除文件 |
+| `/upload-part` | POST | `@RequestPart` ×3 | `token` / `sign` 文本 part + `file` 文件 part，返回 sha256 |
+| `/upload-part-json` | POST | `@RequestPart` ×2 | `json` part（`application/json`）+ `file` part |
+
+响应体统一为 `ResponseDTO<T>`：
+
+```json
+{ "metaData": "success", "data": { "field1": "get", "field2": 1 } }
+```
+
+---
+
+## 实测结论：三种容器的差异
+
+以下数据由 `e2e` 模块实测得出，并已固化成断言（改动容器行为会导致 CI 失败）。
+
+### 1. gzip 压缩阈值
+
+`server.compression.enabled=true`，Spring Boot 的 `min-response-size` 默认 2KB。
+
+| 响应大小 | tomcat | jetty | undertow |
+|---|---|---|---|
+| 2047 字节 | 不压缩 | 不压缩 | 不压缩 |
+| **2048 字节** | **gzip** | **gzip** | 不压缩 |
+| 2049 字节 | gzip | gzip | gzip |
+
+tomcat 与 jetty 是 `>= 2048`，undertow 是 `> 2048`，差一个字节。
+
+### 2. 请求头超限时的状态码
+
+`server.max-http-request-header-size: 32KB`，实测发送 64KB 请求头：
+
+| 容器 | 状态码 |
+|---|---|
+| tomcat | 400 Bad Request |
+| **jetty** | **431 Request Header Fields Too Large** |
+| undertow | 400 Bad Request |
+
+Jetty 用的是语义更准确的 431，另外两个是 400。
+
+### 3. 其他
+
+| 项 | tomcat | jetty | undertow |
+|---|---|---|---|
+| `Server` 响应头 | `spring-boot/tomcat` | `spring-boot/jetty` | `spring-boot/undertow` |
+| keep-alive | `keep-alive-timeout: -1`（不限时） | 默认 | `always-set-keep-alive: true` + `Options.KEEP_ALIVE` |
+
+### 4. 转发头（X-Forwarded-\*）
+
+三个容器统一由 `common` 模块的 `ForwardedHeaderConfig` 注册 `ForwardedHeaderFilter` 处理，
+`X-Forwarded-For` 的**第一个**值会写进 `request.getRemoteAddr()`，`X-Forwarded-Proto` 会写进 `request.getScheme()`。
+可以通过 `/ip` 接口的 `X-Remote-Addr` / `X-Scheme` 响应头观察。
+
+> ⚠️ Spring 的 `ForwardedHeaderFilter` **没有可信代理列表**，会无条件信任 `X-Forwarded-*`，
+> 任何客户端都能伪造来源 IP。生产环境请改用容器原生的 remoteip 支持
+> （Tomcat: `server.tomcat.remoteip.*`）来限制可信代理。
+
+---
+
+## 手工验证脚本
+
+`scripts/` 下的脚本是实验的原始记录方式，和 `e2e` 模块测的是同一批行为。
+
+| 脚本 | 用途 |
+|---|---|
+| `test-gzip.sh` | 依次探测三个容器的压缩阈值（2047/2048/2049） |
+| `test.sh` | 超长请求头、multipart 大小限制 |
+| `test-part.sh` | multipart 文本 part + 文件 part，手工拼 boundary，含 base64 / binary 两种 `Content-Transfer-Encoding` |
+| `test-part-json.sh` | multipart 的 json part + 文件 part |
+| `test-user.sh` | `@ModelAttribute` 与 `@RequestBody` 两种绑定，中文编码 |
+| `test-nginx.sh` | 启动三个 Nginx（24581/24582/24583）反向代理到后端，验证 `proxy_hide_header` / `proxy_pass_header` / upstream keepalive |
+| `test-nginx2.sh` | Nginx `reuseport` / `so_keepalive` / `keepalive_requests` 行为对比 |
+| `install-mitmproxy.sh` | 安装 mitmproxy，用于抓包对比三种容器的协议交互 |
+| `html/` | 配套的测试页面（jQuery），可用浏览器手工验证 |
+
+Nginx 侧通过 `host.docker.internal` 访问宿主机上的容器，端口对应关系为 `2458x → 1458x`。
+
+---
+
+## 端到端测试
+
+`e2e` 模块不 mock 任何东西：它直接 `java -jar` 启动三个容器模块打包出来的**可执行 jar**，
+分配随机端口、轮询 `/get` 等待就绪，然后用真实的 HTTP 请求做断言，跑完再关掉进程。
+每个容器跑在独立的临时工作目录里，`uploads/` 也落在那里，不会污染仓库。
+
+覆盖的内容：
+
+- 基础接口与 JSON 序列化
+- gzip 压缩阈值（按容器区分断言）
+- 请求头超限状态码（按容器区分断言）
+- `@ModelAttribute` / `@RequestBody` 绑定与中文编码
+- 转发头处理（`X-Remote-Addr` / `X-Scheme`）
+- 文件上传、列表、下载、删除全链路
+- multipart part 齐全 / 缺失两种情况
+- **路径穿越防护**（见下）
+
+CI 配置在 `.github/workflows/e2e.yml`：按容器拆成三个 matrix job 跑，另有一个 JDK 17 / 21 的构建矩阵。
+
+---
+
+## 安全修复记录
+
+2026-12 的加固，修复前的问题都可以被实际触发：
+
+| 问题 | 位置 | 修复 |
+|---|---|---|
+| **路径穿越**：`getOriginalFilename()` 未净化，`filename=../x.txt` 能把文件写到 `uploads/` 之外 | `FilesController`、`FilesStorageServiceImpl` | 新增 `SafeFileName` 统一校验文件名，存储层再做一次 `normalize() + startsWith(root)` 兜底，非法文件名返回 400 |
+| **NPE → 500**：`@RequestPart(required=false)` 拿到 null 后直接 `isEmpty()` | `FilesController` | 判空后返回 400 |
+| **NPE → 500**：`requestDTO.getData()` 为 null | `BasicService` | Controller 层校验，抛 `ResponseStatusException(400)` |
+| **错误语义错位**：文件不存在返回 500 | `FilesStorageServiceImpl` | 新增 `StoredFileNotFoundException`，返回 404 |
+| **无效配置**：注册了 reactive 栈的 `ForwardedHeaderTransformer`，在 Servlet 应用中完全不会生效 | `UndertowConfig` | 换成 Servlet 栈的 `ForwardedHeaderFilter`，并下沉到 `common` 让三个容器行为一致 |
+
+`FilesController` 的 `load` / `delete` 也走了同一套路径解析，非法路径同样返回 400。
+
+---
+
+## 技术栈
+
+- Spring Boot 3.4.3（Spring Framework 6.2.3）
+- JDK 17 编译，CI 同时验证 JDK 17 / 21
+- hutool 5.8.35、commons-lang3 3.17.0、Lombok
+- 客户端样例：Apache HttpClient 5.4.1、OkHttp 4.12.0
+- 测试：JUnit 5 + JDK 自带 `HttpClient`（无额外测试依赖）
