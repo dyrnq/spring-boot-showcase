@@ -46,7 +46,7 @@ spring-boot-showcase
 
 ```bash
 # 打包全部模块
-./build.sh                 # 等价于 ./mvnw clean package -DskipTests
+./mvnw clean package -DskipTests
 
 # 跑端到端测试（会真实启动三个容器，约 15 秒）
 ./mvnw clean verify
