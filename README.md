@@ -15,7 +15,7 @@
 
 | 模块 | 角色 | 产物 | 默认端口 |
 |---|---|---|---|
-| `spring-boot-showcase-parent` | 父 POM，Boot 3.4.3 / JDK 17 / hutool 5.8.35 | pom | — |
+| `spring-boot-showcase-parent` | 父 POM，Boot 3.4.3 / JDK 17 / hutool 5.8.48 | pom | — |
 | `common` | 全部业务代码：Controller / DTO / Service / 文件存储 | 普通 jar | — |
 | `tomcat` | 容器 A | 可执行 fat jar | 14582 |
 | `jetty` | 容器 B（排除 tomcat starter） | 可执行 fat jar | 14581 |
@@ -228,6 +228,6 @@ Maven 依赖下载做了三层保护 —— GitHub runner 的出口 IP 是共享
 
 - Spring Boot 3.4.3（Spring Framework 6.2.3）
 - JDK 17 编译，CI 同时验证 JDK 17 / 21
-- hutool 5.8.35、commons-lang3 3.17.0、Lombok
-- 客户端样例：Apache HttpClient 5.4.1、OkHttp 4.12.0
+- hutool 5.8.48、commons-lang3 3.22.0、Lombok
+- 客户端样例：Apache HttpClient 5.7、OkHttp 4.12.0
 - 测试：JUnit 5 + JDK 自带 `HttpClient`（无额外测试依赖）

@@ -31,10 +31,10 @@
             <optional>true</optional>
         </dependency>
 
+        <!--版本跟随 Spring Boot 管理的版本，别在这里写死，否则会降级 logback-->
         <dependency>
             <groupId>ch.qos.logback</groupId>
             <artifactId>logback-classic</artifactId>
-            <version>1.4.14</version>
         </dependency>
 
         <dependency>
@@ -58,7 +58,7 @@
         <dependency>
             <groupId>org.apache.httpcomponents.client5</groupId>
             <artifactId>httpclient5</artifactId>
-            <version>5.4.1</version>
+            <version>5.7</version>
         </dependency>
 
 
