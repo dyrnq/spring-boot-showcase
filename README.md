@@ -135,6 +135,27 @@ Jetty 用的是语义更准确的 431，另外两个是 400。
 > 任何客户端都能伪造来源 IP。生产环境请改用容器原生的 remoteip 支持
 > （Tomcat: `server.tomcat.remoteip.*`）来限制可信代理。
 
+### 5. multipart 解析
+
+| 场景 | tomcat | jetty | undertow |
+|---|---|---|---|
+| 超出 `max-file-size` | 413 | 413 | 413 |
+| 上传传到一半断开 | 400 | 400 | 400 |
+| part 头超过 10240 字节 | **400** | 200 | 200 |
+| `Content-Transfer-Encoding: base64` 的 part | 不解码，原样落盘 | 不解码，原样落盘 | **解码后落盘** |
+
+两处值得注意的差异：
+
+- **base64 编码的 part 只有 undertow 会解码**。undertow 落盘的是解码后的内容，
+  sha256 和原文件一致；tomcat / jetty 不认 `Content-Transfer-Encoding`，
+  落盘的是 base64 文本本身，sha256 自然对不上。
+- **part 头长度上限只有 tomcat 有**（10240 字节，超了抛 `MultipartStream$MalformedStreamException`），
+  jetty 和 undertow 不限制。
+
+> 修复前这两个场景在容器之间是不一致的：undertow 会把"上传被截断"报成 **500**，
+> tomcat 会把"part 头超限"报成 **500**。现在由 `common` 里的 `MultipartExceptionAdvice`
+> 统一收敛成 400 / 413，三个容器的对外表现一致。
+
 ---
 
 ## 手工验证脚本
@@ -172,6 +193,8 @@ Nginx 侧通过 `host.docker.internal` 访问宿主机上的容器，端口对�
 - 转发头处理（`X-Remote-Addr` / `X-Scheme`）
 - 文件上传、列表、下载、删除全链路
 - multipart part 齐全 / 缺失两种情况
+- multipart 异常场景：超出大小限制（413）、上传传到一半断开（400）
+- `Content-Transfer-Encoding: base64` 与 part 头长度的容器差异（按容器区分断言）
 - **路径穿越防护**（见下）
 
 CI 配置在 `.github/workflows/e2e.yml`：按容器拆成三个 matrix job 跑，另有一个 JDK 17 / 21 的构建矩阵。
@@ -194,6 +217,7 @@ Maven 依赖下载做了三层保护 —— GitHub runner 的出口 IP 是共享
 | **NPE → 500**：`@RequestPart(required=false)` 拿到 null 后直接 `isEmpty()` | `FilesController` | 判空后返回 400 |
 | **NPE → 500**：`requestDTO.getData()` 为 null | `BasicService` | Controller 层校验，抛 `ResponseStatusException(400)` |
 | **错误语义错位**：文件不存在返回 500 | `FilesStorageServiceImpl` | 新增 `StoredFileNotFoundException`，返回 404 |
+| **客户端错误报成 500**：上传被截断（undertow）、part 头超限（tomcat） | Spring 的 `DefaultHandlerExceptionResolver` 不处理 `MultipartException` | 新增 `MultipartExceptionAdvice`，统一收敛成 400 / 413 |
 | **无效配置**：注册了 reactive 栈的 `ForwardedHeaderTransformer`，在 Servlet 应用中完全不会生效 | `UndertowConfig` | 换成 Servlet 栈的 `ForwardedHeaderFilter`，并下沉到 `common` 让三个容器行为一致 |
 
 `FilesController` 的 `load` / `delete` 也走了同一套路径解析，非法路径同样返回 400。

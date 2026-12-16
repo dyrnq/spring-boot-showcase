@@ -11,7 +11,9 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.List;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
 
@@ -48,15 +50,24 @@ final class ContainerApp implements AutoCloseable {
      * 启动容器，等待其就绪。
      */
     static ContainerApp launch(String module) throws Exception {
+        return launch(module, new String[0]);
+    }
+
+    /**
+     * 启动容器，等待其就绪，额外传入 Spring Boot 启动参数。
+     */
+    static ContainerApp launch(String module, String... extraArgs) throws Exception {
         Path jar = locateJar(module);
         Path workDir = Files.createTempDirectory("sbs-e2e-" + module + "-");
         Path logFile = workDir.resolve("app.log");
         int port = freePort();
 
         String java = Paths.get(System.getProperty("java.home"), "bin", "java").toString();
-        ProcessBuilder builder = new ProcessBuilder(java, "-jar", jar.toAbsolutePath().toString(),
+        List<String> command = new ArrayList<>(List.of(java, "-jar", jar.toAbsolutePath().toString(),
                 "--server.port=" + port,
-                "--server.address=127.0.0.1");
+                "--server.address=127.0.0.1"));
+        command.addAll(List.of(extraArgs));
+        ProcessBuilder builder = new ProcessBuilder(command);
         builder.directory(workDir.toFile());
         builder.redirectErrorStream(true);
         builder.redirectOutput(logFile.toFile());
@@ -128,6 +139,17 @@ final class ContainerApp implements AutoCloseable {
 
     URI uri(String path) {
         return URI.create("http://127.0.0.1:" + port + path);
+    }
+
+    int port() {
+        return port;
+    }
+
+    /**
+     * 容器进程的日志全文，用于排查容器侧的异常。
+     */
+    String log() {
+        return readLog();
     }
 
     Path workDir() {

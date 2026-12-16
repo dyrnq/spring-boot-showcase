@@ -47,8 +47,48 @@ final class Multipart {
         return this;
     }
 
+    /**
+     * 带 Content-Transfer-Encoding 的文件 part。
+     *
+     * <p>用于观察各容器对 {@code base64} 编码 part 的处理差异。</p>
+     */
+    Multipart fileWithCte(String name, String filename, String contentType, String transferEncoding, byte[] content) {
+        write("--" + boundary + CRLF);
+        write("Content-Disposition: form-data; name=\"" + name + "\"; filename=\"" + filename + "\"" + CRLF);
+        write("Content-Type: " + contentType + CRLF);
+        write("Content-Transfer-Encoding: " + transferEncoding + CRLF);
+        write(CRLF);
+        body.writeBytes(content);
+        write(CRLF);
+        return this;
+    }
+
+    /**
+     * part 头部长度可自定义，用于探测各容器的 part header 上限。
+     */
+    Multipart fileWithBigHeader(String name, String filename, int headerPadding) {
+        write("--" + boundary + CRLF);
+        write("Content-Disposition: form-data; name=\"" + name + "\"; filename=\"" + filename + "\"" + CRLF);
+        write("Content-Type: application/octet-stream" + CRLF);
+        write("X-Padding: " + "p".repeat(headerPadding) + CRLF);
+        write(CRLF);
+        body.writeBytes("hello".getBytes(StandardCharsets.UTF_8));
+        write(CRLF);
+        return this;
+    }
+
     byte[] build() {
         write("--" + boundary + "--" + CRLF);
+        return body.toByteArray();
+    }
+
+    /**
+     * 不带结束边界的 body，用来模拟"上传传到一半客户端就断开了"。
+     *
+     * <p>注意不能直接用 {@link #build()}：body 完整时容器能解析成功，
+     * 剩下的缺失字节会被 swallow 掉，测不到解析失败。</p>
+     */
+    byte[] buildPartial() {
         return body.toByteArray();
     }
 

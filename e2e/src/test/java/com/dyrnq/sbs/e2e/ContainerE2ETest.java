@@ -11,6 +11,8 @@ import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Base64;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.stream.Stream;
@@ -173,7 +175,62 @@ class ContainerE2ETest {
             checks.add(() -> assertEquals(expectedHeaderStatus, huge.statusCode(),
                     "超过 max-http-request-header-size 的请求头应当被拒绝"));
 
+            // ---------- 上传中途断开 ----------
+            // 客户端错误，三个容器都应当返回 400，而不是 500
+            Multipart truncated = new Multipart().file("file", "truncated.txt",
+                    "partial".getBytes(StandardCharsets.UTF_8));
+            String rawResponse = RawHttp.postTruncated(app.port(), "/upload",
+                    truncated.contentType(), truncated.buildPartial(), 4096);
+            checks.add(() -> assertEquals(400, RawHttp.status(rawResponse),
+                    "上传中途断开应当返回 400，实际响应: " + rawResponse));
+
+            // ---------- Content-Transfer-Encoding: base64 ----------
+            // 实测差异（见 README）：undertow 会解码 base64，tomcat / jetty 原样存
+            byte[] plainContent = "sbs-e2e-base64".getBytes(StandardCharsets.UTF_8);
+            byte[] encodedContent = Base64.getEncoder().encode(plainContent);
+            Multipart base64Part = new Multipart()
+                    .text("token", "my_token").text("sign", "my_sign")
+                    .fileWithCte("file", "b64.bin", "application/octet-stream", "base64", encodedContent);
+            HttpResponse<String> base64Res = app.post("/upload-part", base64Part.contentType(), base64Part.build());
+            checks.add(() -> assertEquals(200, base64Res.statusCode(),
+                    "POST /upload-part (base64 CTE) 响应体: " + base64Res.body()));
+            String expectedSha = "undertow".equals(module) ? sha256Hex(plainContent) : sha256Hex(encodedContent);
+            checks.add(() -> assertTrue(base64Res.body().contains(expectedSha),
+                    "base64 part 落盘后的 sha256 应当是 " + expectedSha + "，实际响应: " + base64Res.body()));
+
+            // ---------- part 头超长 ----------
+            // 实测差异（见 README）：tomcat 的 part 头上限 10240 字节，超了返回 400；jetty / undertow 不限
+            Multipart bigHeader = new Multipart().fileWithBigHeader("file", "big-header.txt", 20 * 1024);
+            HttpResponse<String> bigHeaderRes = app.post("/upload", bigHeader.contentType(), bigHeader.build());
+            int expectedPartHeaderStatus = "tomcat".equals(module) ? 400 : 200;
+            checks.add(() -> assertEquals(expectedPartHeaderStatus, bigHeaderRes.statusCode(),
+                    "part 头超过 10240 字节时的状态码，响应体: " + bigHeaderRes.body()));
+
             assertAll(module, checks);
+        }
+    }
+
+    /**
+     * 上传内容超过 {@code spring.servlet.multipart.max-file-size} 时，三个容器都应当返回 413。
+     *
+     * <p>单独起一个容器，把上限调小，否则默认 100MB 没法在测试里快速撞到。</p>
+     */
+    @ParameterizedTest(name = "[{0}] 上传超限返回 413")
+    @MethodSource("containers")
+    void uploadSizeLimit(String module) throws Exception {
+        try (ContainerApp app = ContainerApp.launch(module,
+                "--spring.servlet.multipart.max-file-size=1KB",
+                "--spring.servlet.multipart.max-request-size=1KB")) {
+            byte[] tooBig = new byte[8 * 1024];
+            Arrays.fill(tooBig, (byte) 'A');
+            Multipart upload = new Multipart().file("file", "too-big.txt", tooBig);
+            HttpResponse<String> response = app.post("/upload", upload.contentType(), upload.build());
+
+            org.junit.jupiter.api.Assertions.assertAll(module + " 上传超限", List.of(
+                    () -> assertEquals(413, response.statusCode(),
+                            "超过 max-file-size 应当返回 413，响应体: " + response.body()),
+                    () -> assertTrue(response.body().contains("超过大小限制"),
+                            "应当返回统一的错误提示，响应体: " + response.body())));
         }
     }
 
