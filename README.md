@@ -166,14 +166,23 @@ Jetty 用的是语义更准确的 431，另外两个是 400。
   （消息里同时出现 "exceed" 和 "size" 就当成超限），所以 Tomcat 换成 `SizeLimitExceededException`
   之后，这个场景的状态码从 400 变成了 413。
 
-  Spring Boot 3.4.13 同时新增了对应的配置项，可以把上限调回去：
+  Spring Boot 3.4.13 同时新增了对应的配置项，可以把上限调回去。
+  这两个属性只对 tomcat 生效（jetty / undertow 没有对应的限制）：
 
   ```yaml
   server:
     tomcat:
-      max-part-header-size: 64KB   # 默认 512B
-      max-part-count: 20          # 默认 10
+      max-part-header-size: 64KB   # part 头上限，默认 512B
+      max-part-count: 50           # part 个数上限，默认 50
   ```
+
+  实测（Boot 3.4.13 / Tomcat 10.1.50）：
+
+  | 配置 | 行为 |
+  |---|---|
+  | 默认 | part 头总长 408 字节 → 200，508 字节 → 413；50 个 part → 解析成功，51 个 part → 解析阶段被拒 |
+  | `max-part-header-size: 64KB` | 20KB 的 part 头 → 200 |
+  | `max-part-count: 100` | 99 个 part → 解析成功，101 个 part → 解析阶段被拒 |
 
 > 修复前这两个场景在容器之间是不一致的：undertow 会把"上传被截断"报成 **500**，
 > tomcat 会把"part 头超限"报成 **500**。现在由 `common` 里的 `MultipartExceptionAdvice`

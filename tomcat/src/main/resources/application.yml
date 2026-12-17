@@ -9,6 +9,11 @@ server:
     keep-alive-timeout: -1
     max-keep-alive-requests: 200
     max-http-response-header-size: 32KB
+    # Boot 3.4.13 新增。Tomcat 10.1.50 起 part 头上限只有 512 字节（之前是 10240），
+    # 超了抛 SizeLimitExceededException，被 Spring 归一成 413。
+    # 这里保持注释状态，好让 e2e 继续观察默认行为；放开就能改回宽松上限。
+    # max-part-header-size: 64KB
+    # max-part-count: 50
 
 spring:
   servlet:
