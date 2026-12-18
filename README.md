@@ -202,7 +202,6 @@ Jetty 用的是语义更准确的 431，另外两个是 400。
 | `test-part-json.sh` | multipart 的 json part + 文件 part |
 | `test-user.sh` | `@ModelAttribute` 与 `@RequestBody` 两种绑定，中文编码 |
 | `test-nginx.sh` | 启动三个 Nginx（24581/24582/24583）反向代理到后端，验证 `proxy_hide_header` / `proxy_pass_header` / upstream keepalive |
-| `test-nginx2.sh` | Nginx `reuseport` / `so_keepalive` / `keepalive_requests` 行为对比 |
 | `install-mitmproxy.sh` | 安装 mitmproxy，用于抓包对比三种容器的协议交互 |
 | `html/` | 配套的测试页面（jQuery），可用浏览器手工验证 |
 
