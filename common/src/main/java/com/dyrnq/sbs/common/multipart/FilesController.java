@@ -1,6 +1,5 @@
 package com.dyrnq.sbs.common.multipart;
 
-import cn.hutool.crypto.digest.DigestUtil;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.io.Resource;
 import org.springframework.http.HttpHeaders;
@@ -12,7 +11,13 @@ import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
 import org.springframework.web.servlet.mvc.method.annotation.MvcUriComponentsBuilder;
 
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.stream.Collectors;
 
@@ -95,7 +100,7 @@ public class FilesController {
         // 保存文件并计算摘要
         String fileName = file.getOriginalFilename();
         Path saveFile = storageService.store(file);
-        String sha256Hex = DigestUtil.sha256Hex(saveFile.toFile());
+        String sha256Hex = sha256Hex(saveFile);
 
         return ResponseEntity.ok().body(String.format("上传成功: %s, Token: %s, Sign: %s, sha256Hex: %s\n", fileName, token, sign, sha256Hex));
     }
@@ -115,9 +120,30 @@ public class FilesController {
         // 保存文件并计算摘要
         String fileName = file.getOriginalFilename();
         Path saveFile = storageService.store(file);
-        String sha256Hex = DigestUtil.sha256Hex(saveFile.toFile());
+        String sha256Hex = sha256Hex(saveFile);
 
         return ResponseEntity.ok().body(String.format("上传成功: %s, Token: %s, Sign: %s, sha256Hex: %s\n", fileName, token, sign, sha256Hex));
+    }
+
+    /**
+     * 算文件的 sha256，小写十六进制。
+     *
+     * <p>JDK 自带的 {@link MessageDigest} 就够了，不用再引一个加密工具库。</p>
+     */
+    private static String sha256Hex(Path file) {
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            try (InputStream in = Files.newInputStream(file)) {
+                byte[] buffer = new byte[8192];
+                int read;
+                while ((read = in.read(buffer)) >= 0) {
+                    digest.update(buffer, 0, read);
+                }
+            }
+            return HexFormat.of().formatHex(digest.digest());
+        } catch (NoSuchAlgorithmException | IOException e) {
+            throw new IllegalStateException("算 sha256 失败: " + file, e);
+        }
     }
 
 }
