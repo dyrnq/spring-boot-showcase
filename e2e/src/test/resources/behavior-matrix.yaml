@@ -472,3 +472,120 @@ scenarios:
       jetty: 417
       undertow: 417
     note: "是应用层行为：save() 拷贝时不覆盖同名文件，撞上 FileAlreadyExistsException"
+
+  - id: client-httpclient5-status
+    title: HttpClient 5 上传 multipart 时的状态码
+    metric: status
+    expected:
+      tomcat: 200
+      jetty: 200
+      undertow: 200
+    note: 三家一致
+
+  - id: client-okhttp-status
+    title: OkHttp 上传 multipart 时的状态码
+    metric: status
+    expected:
+      tomcat: 200
+      jetty: 200
+      undertow: 200
+    note: 三家一致
+
+  - id: client-httpclient5-token
+    title: HttpClient 5 的文本字段被解出来是什么
+    metric: text
+    expected:
+      tomcat: my_token中文
+      jetty: my_token中文
+      undertow: my_token中文
+    note: 文本 part 标了 charset=UTF-8，三家都解对了
+
+  - id: client-okhttp-token
+    title: OkHttp 的文本字段被解出来是什么
+    metric: text
+    expected:
+      tomcat: my_token中文
+      jetty: my_token中文
+      undertow: my_token中文
+    note: 文本 part 根本没带 Content-Type，Spring 仍按 UTF-8 解
+
+  - id: client-bodies-identical
+    title: 两个客户端的响应体完全一致
+    metric: boolean
+    expected:
+      tomcat: true
+      jetty: true
+      undertow: true
+    note: 换客户端不改变结果
+
+  - id: client-httpclient5-part-content-type
+    title: HttpClient 5 的文本 part 带的 Content-Type
+    metric: text
+    expected:
+      tomcat: "text/plain; charset=UTF-8"
+      jetty: "text/plain; charset=UTF-8"
+      undertow: "text/plain; charset=UTF-8"
+    note: 和容器无关
+
+  - id: client-okhttp-part-content-type
+    title: OkHttp 的文本 part 带的 Content-Type
+    metric: text
+    expected:
+      tomcat: "(没有)"
+      jetty: "(没有)"
+      undertow: "(没有)"
+    note: 和容器无关；Spring 默认按 UTF-8 解，所以结果一样
+
+  - id: client-httpclient5-file-content-type
+    title: HttpClient 5 的文件 part 带的 Content-Type
+    metric: text
+    expected:
+      tomcat: application/octet-stream
+      jetty: application/octet-stream
+      undertow: application/octet-stream
+    note: 和容器无关
+
+  - id: client-okhttp-file-content-type
+    title: OkHttp 的文件 part 带的 Content-Type
+    metric: text
+    expected:
+      tomcat: application/octet-stream
+      jetty: application/octet-stream
+      undertow: application/octet-stream
+    note: 和容器无关
+
+  - id: client-httpclient5-framing
+    title: HttpClient 5 的请求体怎么分帧
+    metric: text
+    expected:
+      tomcat: content-length
+      jetty: content-length
+      undertow: content-length
+    note: 和容器无关
+
+  - id: client-okhttp-framing
+    title: OkHttp 的请求体怎么分帧
+    metric: text
+    expected:
+      tomcat: content-length
+      jetty: content-length
+      undertow: content-length
+    note: 和容器无关
+
+  - id: client-httpclient5-content-type
+    title: HttpClient 5 发的 Content-Type
+    metric: text
+    expected:
+      tomcat: "multipart/form-data; charset=ISO-8859-1; boundary=httpclient_boundary_<uuid>"
+      jetty: "multipart/form-data; charset=ISO-8859-1; boundary=httpclient_boundary_<uuid>"
+      undertow: "multipart/form-data; charset=ISO-8859-1; boundary=httpclient_boundary_<uuid>"
+    note: 整体 charset 是 ISO-8859-1，boundary 带前缀
+
+  - id: client-okhttp-content-type
+    title: OkHttp 发的 Content-Type
+    metric: text
+    expected:
+      tomcat: "multipart/form-data; boundary=<uuid>"
+      jetty: "multipart/form-data; boundary=<uuid>"
+      undertow: "multipart/form-data; boundary=<uuid>"
+    note: 不带 charset，boundary 就是一个裸 UUID

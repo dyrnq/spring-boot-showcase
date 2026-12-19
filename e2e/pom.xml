@@ -39,6 +39,17 @@
             <version>${project.version}</version>
             <scope>test</scope>
         </dependency>
+
+        <!--
+            客户端 × 容器矩阵要用到 httpclient 模块里的两个可复用客户端，
+            这个模块是普通的 jar（不是 Spring Boot fat jar），业务类直接暴露在类路径上。
+        -->
+        <dependency>
+            <groupId>${project.groupId}</groupId>
+            <artifactId>httpclient</artifactId>
+            <version>${project.version}</version>
+            <scope>test</scope>
+        </dependency>
     </dependencies>
 
     <build>

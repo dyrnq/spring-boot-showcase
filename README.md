@@ -153,6 +153,19 @@ java -jar undertow/target/undertow-0.0.1-SNAPSHOT.jar
 | gzip 的 part 落盘后有没有被解压 | false | false | false | 三家都原样存盘，Content-Encoding 不影响落盘内容 |
 | 第一次上传某个文件名时的状态码 | 200 | 200 | 200 | 三家一致 |
 | 重复上传同名文件时的状态码 | 417 | 417 | 417 | 是应用层行为：save() 拷贝时不覆盖同名文件，撞上 FileAlreadyExistsException |
+| HttpClient 5 上传 multipart 时的状态码 | 200 | 200 | 200 | 三家一致 |
+| OkHttp 上传 multipart 时的状态码 | 200 | 200 | 200 | 三家一致 |
+| HttpClient 5 的文本字段被解出来是什么 | my_token中文 | my_token中文 | my_token中文 | 文本 part 标了 charset=UTF-8，三家都解对了 |
+| OkHttp 的文本字段被解出来是什么 | my_token中文 | my_token中文 | my_token中文 | 文本 part 根本没带 Content-Type，Spring 仍按 UTF-8 解 |
+| 两个客户端的响应体完全一致 | true | true | true | 换客户端不改变结果 |
+| HttpClient 5 的文本 part 带的 Content-Type | text/plain; charset=UTF-8 | text/plain; charset=UTF-8 | text/plain; charset=UTF-8 | 和容器无关 |
+| OkHttp 的文本 part 带的 Content-Type | (没有) | (没有) | (没有) | 和容器无关；Spring 默认按 UTF-8 解，所以结果一样 |
+| HttpClient 5 的文件 part 带的 Content-Type | application/octet-stream | application/octet-stream | application/octet-stream | 和容器无关 |
+| OkHttp 的文件 part 带的 Content-Type | application/octet-stream | application/octet-stream | application/octet-stream | 和容器无关 |
+| HttpClient 5 的请求体怎么分帧 | content-length | content-length | content-length | 和容器无关 |
+| OkHttp 的请求体怎么分帧 | content-length | content-length | content-length | 和容器无关 |
+| HttpClient 5 发的 Content-Type | multipart/form-data; charset=ISO-8859-1; boundary=httpclient_boundary_<uuid> | multipart/form-data; charset=ISO-8859-1; boundary=httpclient_boundary_<uuid> | multipart/form-data; charset=ISO-8859-1; boundary=httpclient_boundary_<uuid> | 整体 charset 是 ISO-8859-1，boundary 带前缀 |
+| OkHttp 发的 Content-Type | multipart/form-data; boundary=<uuid> | multipart/form-data; boundary=<uuid> | multipart/form-data; boundary=<uuid> | 不带 charset，boundary 就是一个裸 UUID |
 <!-- matrix:end -->
 
 下面几节展开讲这些差异的成因。
@@ -250,6 +263,42 @@ Jetty 用的是语义更准确的 431，另外两个是 400。
 > 修复前这两个场景在容器之间是不一致的：undertow 会把"上传被截断"报成 **500**，
 > tomcat 会把"part 头超限"报成 **500**。现在由 `common` 里的 `MultipartExceptionAdvice`
 > 统一收敛成 400 / 413，三个容器的对外表现一致。
+
+### 6. 客户端 × 容器矩阵
+
+`httpclient` 模块里的两个样例已经重构成可复用的客户端类：
+
+```java
+MultipartResponse postMultipart(URI uri, String fileField, Path file, Map<String, String> textFields)
+```
+
+- `com.dyrnq.sbs.httpclient.HttpClient5MultipartClient`
+- `com.dyrnq.sbs.okhttp.OkHttpMultipartClient`
+
+两个类的签名和返回类型（`MultipartResponse(int status, String body)`）完全一样，
+所以 e2e 能参数化地对三个容器各发一遍。
+
+**结论：换客户端不改变结果。** 两个客户端在三个容器上都拿到 200，
+文本字段都解成 `my_token中文`，落盘文件的 sha256 都和发过去的字节对得上，
+两个客户端的响应体逐字节相同。
+
+报文层面两家还是有差别的（e2e 里用一个只收不回的 socket 抓包看）：
+
+| | HttpClient 5 | OkHttp |
+|---|---|---|
+| 请求的 Content-Type | `multipart/form-data; charset=ISO-8859-1; boundary=httpclient_boundary_<uuid>` | `multipart/form-data; boundary=<uuid>` |
+| 文本 part 的 Content-Type | `text/plain; charset=UTF-8` | 不带 |
+| 文件 part 的 Content-Type | `application/octet-stream` | `application/octet-stream` |
+| 请求体分帧 | `Content-Length` | `Content-Length` |
+
+两处值得注意：
+
+- **HttpClient 5 在 multipart 整体上标了 `charset=ISO-8859-1`**，
+  而它自己的文本 part 标的是 UTF-8。RFC 7578 没有规定 multipart 的整体 charset，
+  服务端怎么理解各家不同 —— 这次三个容器都没被这个参数带偏，换个服务端就未必了。
+- **OkHttp 的文本 part 根本不带 `Content-Type`**，但三个容器解出来的仍然是 `my_token中文`，
+  说明服务端在 part 没声明字符集时默认按 UTF-8 处理。
+  这也解释了为什么两个客户端的结果一模一样：字节是同一份 UTF-8 字节，区别只在"有没有写出来"。
 
 ---
 
