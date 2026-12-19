@@ -1,0 +1,42 @@
+# 容器行为矩阵：README 里那张对照表和 e2e 断言共用这一份数据。
+#
+# 改动这里的值必须同步两处：
+#   1. README.md 里 <!-- matrix:begin --> 和 <!-- matrix:end --> 之间的表格
+#      （可以让 `mvn -pl e2e test -Dtest=BehaviorMatrixDocTest -Dmatrix.write=true` 自动重写）
+#   2. 对应的断言 —— 断言直接从本文件取值，不用手改
+#
+# metric 的取值：
+#   status  —— HTTP 状态码（整数）
+#   bytes   —— 字节数（整数）
+#   boolean —— 是 / 否
+#   text    —— 文本
+#
+# expected 里的值一律是**实测**出来的，不是"教科书预期"。
+
+scenarios:
+  - id: gzip-threshold
+    title: gzip 压缩阈值（能被压缩的最小响应字节数）
+    metric: bytes
+    expected:
+      tomcat: 2048
+      jetty: 2048
+      undertow: 2049
+    note: undertow 是 > 2048，差一个字节
+
+  - id: request-header-too-large
+    title: 请求头超过 32KB 上限时的状态码
+    metric: status
+    expected:
+      tomcat: 400
+      jetty: 431
+      undertow: 400
+    note: Jetty 用语义更准的 431
+
+  - id: part-header-too-large
+    title: part 头超过 512 字节时的状态码
+    metric: status
+    expected:
+      tomcat: 413
+      jetty: 200
+      undertow: 200
+    note: 只有 tomcat 限制 part 头长度

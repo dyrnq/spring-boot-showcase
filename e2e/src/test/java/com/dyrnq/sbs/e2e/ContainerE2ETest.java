@@ -1,5 +1,6 @@
 package com.dyrnq.sbs.e2e;
 
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -30,9 +31,15 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * <p>可以用 {@code -De2e.container=tomcat,jetty} 只跑指定的容器，
  * CI 里按容器拆成 matrix job。</p>
  */
+@ExtendWith(ContainerLogDumpExtension.class)
 class ContainerE2ETest {
 
     private static final List<String> ALL_CONTAINERS = List.of("tomcat", "jetty", "undertow");
+
+    /**
+     * 容器之间有差异的期望值统一放在行为矩阵里，README 上那张表也由它生成。
+     */
+    private static final BehaviorMatrix MATRIX = BehaviorMatrix.load();
 
     static Stream<String> containers() {
         String selected = System.getProperty("e2e.container", System.getenv("E2E_CONTAINER"));
@@ -65,8 +72,8 @@ class ContainerE2ETest {
             checks.add(() -> assertEquals(2048, hello.body().length(), "GET /hello/2048 的响应体长度"));
 
             // ---------- 压缩 ----------
-            // 实测差异（见 README）：tomcat/jetty 在 >= 2048 字节时压缩，undertow 要 > 2048
-            int gzipThreshold = "undertow".equals(module) ? 2049 : 2048;
+            // 实测差异（见 README 的行为矩阵）：tomcat/jetty 在 >= 2048 字节时压缩，undertow 要 > 2048
+            int gzipThreshold = MATRIX.require("gzip-threshold").expectedStatus(module);
             HttpResponse<byte[]> belowThreshold = app.getBytes("/hello/" + (gzipThreshold - 1), "Accept-Encoding", "gzip");
             checks.add(() -> assertTrue(belowThreshold.headers().firstValue("Content-Encoding").isEmpty(),
                     gzipThreshold - 1 + " 字节的响应不应被压缩"));
@@ -168,8 +175,8 @@ class ContainerE2ETest {
                     "响应里应当回显 json part 中的 token: " + partJsonRes.body()));
 
             // ---------- 请求头上限 ----------
-            // 实测差异（见 README）：jetty 用 431，其余两个容器用 400
-            int expectedHeaderStatus = "jetty".equals(module) ? 431 : 400;
+            // 实测差异（见 README 的行为矩阵）：jetty 用 431，其余两个容器用 400
+            int expectedHeaderStatus = MATRIX.require("request-header-too-large").expectedStatus(module);
             String hugeHeader = "x".repeat(64 * 1024);
             HttpResponse<String> huge = app.get("/get", "X-Huge", hugeHeader);
             checks.add(() -> assertEquals(expectedHeaderStatus, huge.statusCode(),
@@ -199,11 +206,11 @@ class ContainerE2ETest {
                     "base64 part 落盘后的 sha256 应当是 " + expectedSha + "，实际响应: " + base64Res.body()));
 
             // ---------- part 头超长 ----------
-            // 实测差异（见 README）：tomcat 的 part 头上限只有 512 字节，超了抛 SizeLimitExceededException，
+            // 实测差异（见 README 的行为矩阵）：tomcat 的 part 头上限只有 512 字节，超了抛 SizeLimitExceededException，
             // 被 Spring 归一成 MaxUploadSizeExceededException → 413；jetty / undertow 不限
             Multipart bigHeader = new Multipart().fileWithBigHeader("file", "big-header.txt", 20 * 1024);
             HttpResponse<String> bigHeaderRes = app.post("/upload", bigHeader.contentType(), bigHeader.build());
-            int expectedPartHeaderStatus = "tomcat".equals(module) ? 413 : 200;
+            int expectedPartHeaderStatus = MATRIX.require("part-header-too-large").expectedStatus(module);
             checks.add(() -> assertEquals(expectedPartHeaderStatus, bigHeaderRes.statusCode(),
                     "part 头超过上限时的状态码，响应体: " + bigHeaderRes.body()));
 

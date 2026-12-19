@@ -94,6 +94,21 @@ java -jar undertow/target/undertow-0.0.1-SNAPSHOT.jar
 
 以下数据由 `e2e` 模块实测得出，并已固化成断言（改动容器行为会导致 CI 失败）。
 
+### 行为矩阵
+
+这张表由 `e2e/src/test/resources/behavior-matrix.yaml` 生成，**代码里的断言也从同一份文件取值** ——
+只改了一处、忘了另一处，CI 会失败。表里的数字都是实测值，不是"教科书预期"。
+
+<!-- matrix:begin -->
+| 场景 | tomcat | jetty | undertow | 说明 |
+|---|---|---|---|---|
+| gzip 压缩阈值（能被压缩的最小响应字节数） | 2048 | 2048 | 2049 | undertow 是 > 2048，差一个字节 |
+| 请求头超过 32KB 上限时的状态码 | 400 | 431 | 400 | Jetty 用语义更准的 431 |
+| part 头超过 512 字节时的状态码 | 413 | 200 | 200 | 只有 tomcat 限制 part 头长度 |
+<!-- matrix:end -->
+
+下面几节展开讲这些差异的成因。
+
 ### 1. gzip 压缩阈值
 
 `server.compression.enabled=true`，Spring Boot 的 `min-response-size` 默认 2KB。

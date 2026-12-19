@@ -27,6 +27,20 @@ final class ContainerApp implements AutoCloseable {
 
     private static final Duration READY_TIMEOUT = Duration.ofSeconds(120);
 
+    /**
+     * 最近一次启动的容器的日志文件。
+     *
+     * <p>{@link ContainerLogDumpExtension} 在测试失败时读它，把容器侧的异常带进失败信息。
+     * {@code close()} 不能把它清掉 —— try-with-resources 是先关容器再抛异常，
+     * 等扩展拿到异常时容器早关了。</p>
+     */
+    private static volatile String lastLogFile;
+
+    /**
+     * 与 {@link #lastLogFile} 对应的容器模块名。
+     */
+    private static volatile String lastModule;
+
     private final String module;
     private final Process process;
     private final int port;
@@ -59,7 +73,10 @@ final class ContainerApp implements AutoCloseable {
     static ContainerApp launch(String module, String... extraArgs) throws Exception {
         Path jar = locateJar(module);
         Path workDir = Files.createTempDirectory("sbs-e2e-" + module + "-");
-        Path logFile = workDir.resolve("app.log");
+        // 日志不能放在 workDir 里：close() 会把 workDir 整个删掉，
+        // 那样测试失败时就读不到容器日志了。
+        Path logFile = Files.createTempFile("sbs-e2e-" + module + "-", ".log");
+        logFile.toFile().deleteOnExit();
         int port = freePort();
 
         String java = Paths.get(System.getProperty("java.home"), "bin", "java").toString();
@@ -73,6 +90,8 @@ final class ContainerApp implements AutoCloseable {
         builder.redirectOutput(logFile.toFile());
 
         ContainerApp app = new ContainerApp(module, builder.start(), port, workDir, logFile);
+        lastLogFile = logFile.toAbsolutePath().toString();
+        lastModule = module;
         try {
             app.awaitReady();
         } catch (Exception e) {
@@ -150,6 +169,43 @@ final class ContainerApp implements AutoCloseable {
      */
     String log() {
         return readLog();
+    }
+
+    /**
+     * 最近一次启动的容器的日志文件路径；还没启动过容器时返回 {@code null}。
+     */
+    static String lastLogFile() {
+        return lastLogFile;
+    }
+
+    /**
+     * 最近一次启动的容器模块名；还没启动过容器时返回 {@code null}。
+     */
+    static String lastModule() {
+        return lastModule;
+    }
+
+    /**
+     * 发 SIGTERM 让容器停机，并等它退出。
+     *
+     * <p>用来观察优雅停机：{@code server.shutdown=graceful} 时在途请求应当先跑完，
+     * 容器再退出。超时还没退出返回 {@code null}。</p>
+     *
+     * @return 退出码；超时仍在运行返回 {@code null}
+     */
+    Integer terminateAndWait(long timeoutMillis) throws InterruptedException {
+        process.destroy();
+        if (process.waitFor(timeoutMillis, TimeUnit.MILLISECONDS)) {
+            return process.exitValue();
+        }
+        return null;
+    }
+
+    /**
+     * 日志里是否已经出现了某段文字，用来同步"请求已经进到容器里"这类时序。
+     */
+    boolean logContains(String text) {
+        return readLog().contains(text);
     }
 
     Path workDir() {
