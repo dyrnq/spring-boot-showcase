@@ -127,6 +127,15 @@ java -jar undertow/target/undertow-0.0.1-SNAPSHOT.jar
 | 请求 /files/%2e 时的状态码 | 400 | 400 | 400 | %2e 会被解成 .，指向 uploads 目录本身 |
 | 删除 /files/%2e 时的状态码 | 400 | 400 | 400 | 修之前会把整个 uploads 目录删掉，见 issue #7 |
 | 请求 /files/..%2f..%2fetc%2fpasswd 时的状态码 | 400 | 400 | 400 | 三家一致 |
+| 优雅停机时在途请求的状态码 | 200 | 200 | 200 | 三家一致，都会等在途请求跑完 |
+| 立即停机时在途请求的状态码 | 0 | 0 | 0 | 请求被掐断，客户端拿不到响应（0 表示没有响应） |
+| 用 Transfer-Encoding: chunked 发送请求体时的状态码 | 200 | 200 | 200 | 三家一致 |
+| chunked 请求体带 trailer 时的状态码 | 200 | 200 | 200 | 三家一致，trailer 本身被忽略 |
+| 同时带 Content-Length 和 Transfer-Encoding 时的状态码 | 200 | 400 | 400 | 只有 tomcat 收下了冲突请求（按 chunked 解析，忽略 CL） |
+| Expect: 100-continue 的中间响应 | 100 Continue | 100 Continue | 100 Continue | 三家都先回 100 再收 body |
+| Expect: 100-continue 之后的最终状态码 | 200 | 200 | 200 | 三家一致 |
+| 带 Upgrade: h2c 头协商时的状态码 | 101 | 101 | 101 | 三家都认 Upgrade 头 |
+| 直接发 HTTP/2 preface 的结果 | settings | settings | (无响应) | undertow 只认 Upgrade 头，不认 preface |
 <!-- matrix:end -->
 
 下面几节展开讲这些差异的成因。

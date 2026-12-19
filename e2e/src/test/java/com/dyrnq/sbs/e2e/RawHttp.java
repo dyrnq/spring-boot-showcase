@@ -101,6 +101,95 @@ final class RawHttp {
     }
 
     /**
+     * 发一个带 {@code Expect: 100-continue} 的请求。
+     *
+     * <p>先只发请求头，读到服务器的第一段响应头：如果是 {@code 100 Continue}，
+     * 就把 body 发出去，再读最终响应；如果服务器没给 100 而直接给了最终响应，
+     * body 就不发了，直接把已经读到的内容返回。</p>
+     *
+     * @return 完整的原始响应文本，中间的 {@code 100 Continue} 也在里面
+     */
+    static String sendExpectContinue(int port, String head, byte[] body, int socketTimeoutMillis) {
+        try (Socket socket = new Socket("127.0.0.1", port)) {
+            socket.setSoTimeout(socketTimeoutMillis);
+            OutputStream out = socket.getOutputStream();
+            out.write(head.getBytes(StandardCharsets.UTF_8));
+            out.flush();
+
+            ByteArrayOutputStream first = new ByteArrayOutputStream();
+            byte[] one = new byte[1];
+            while (indexOfHeadEnd(first.toByteArray()) < 0) {
+                int read = socket.getInputStream().read(one);
+                if (read < 0) {
+                    break;
+                }
+                first.write(one, 0, read);
+            }
+            byte[] firstBytes = first.toByteArray();
+            String firstText = new String(firstBytes, StandardCharsets.UTF_8);
+
+            // 只有服务器明确回了 100 Continue，才发 body
+            if (firstText.startsWith("HTTP/1.1 100")) {
+                out.write(body);
+                out.flush();
+            }
+
+            ByteArrayOutputStream all = new ByteArrayOutputStream();
+            all.write(firstBytes);
+            all.write(readUntilEofOrTimeout(socket.getInputStream()));
+            return new String(all.toByteArray(), StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            return "";
+        }
+    }
+
+    /**
+     * 找响应头的结束位置（{@code \r\n\r\n}），没有则返回 -1。
+     */
+    private static int indexOfHeadEnd(byte[] data) {
+        if (data.length < 4) {
+            return -1;
+        }
+        int start = data.length - 4;
+        if (data[start] == '\r' && data[start + 1] == '\n'
+                && data[start + 2] == '\r' && data[start + 3] == '\n') {
+            return start;
+        }
+        return -1;
+    }
+
+    /**
+     * 只发一半请求头，然后就等连接被掐断。
+     *
+     * <p>用来测容器的请求读取超时：发完请求头的前半截就不动了，
+     * 容器要么在超时后关掉连接，要么一直等着。</p>
+     *
+     * @return 从第一次写出到连接被关掉的毫秒数；连接一直没被关掉（读超时）返回 -1
+     */
+    static long sendPartiallyAndAwaitClose(int port, String partialHead, int socketTimeoutMillis) {
+        long start = System.nanoTime();
+        try (Socket socket = new Socket("127.0.0.1", port)) {
+            socket.setSoTimeout(socketTimeoutMillis);
+            OutputStream out = socket.getOutputStream();
+            out.write(partialHead.getBytes(StandardCharsets.UTF_8));
+            out.flush();
+            byte[] buffer = new byte[1024];
+            int read = socket.getInputStream().read(buffer);
+            if (read < 0) {
+                // 连接被对端关掉了
+                return (System.nanoTime() - start) / 1_000_000;
+            }
+            // 服务端直接回了响应，说明没有掐断
+            return -1;
+        } catch (SocketTimeoutException e) {
+            return -1;
+        } catch (IOException e) {
+            // 写的时候对端已经关了连接
+            return (System.nanoTime() - start) / 1_000_000;
+        }
+    }
+
+    /**
      * 从原始响应里取状态码；连接被直接关掉（没有响应）时返回 0。
      */
     static int status(String rawResponse) {
@@ -116,6 +205,20 @@ final class RawHttp {
         } catch (NumberFormatException e) {
             return 0;
         }
+    }
+
+    /**
+     * 取最后一个响应的状态码。
+     *
+     * <p>带 {@code 100 Continue} 的响应里前面还有一个中间响应，
+     * {@link #status(String)} 取的是第一个那个，要拿最终状态码得用这个。</p>
+     */
+    static int finalStatus(String rawResponse) {
+        if (rawResponse == null || rawResponse.isBlank()) {
+            return 0;
+        }
+        int index = rawResponse.lastIndexOf("\r\nHTTP/1.");
+        return status(index < 0 ? rawResponse : rawResponse.substring(index + 2));
     }
 
     /**

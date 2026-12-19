@@ -31,6 +31,16 @@
             <artifactId>spring-boot-starter-jetty</artifactId>
         </dependency>
 
+        <!--
+            Jetty 要有 jetty-http2-server 才能起 HTTP/2。
+            Boot 的 SslServerCustomizer 里明确写着这个依赖是 HTTP/2 支持的前提，
+            版本由 spring-boot-dependencies 里导入的 jetty-bom 管，不用写 version。
+        -->
+        <dependency>
+            <groupId>org.eclipse.jetty.http2</groupId>
+            <artifactId>jetty-http2-server</artifactId>
+        </dependency>
+
         <dependency>
             <groupId>com.dyrnq.spring-boot-showcase</groupId>
             <artifactId>common</artifactId>

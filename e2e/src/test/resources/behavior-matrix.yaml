@@ -238,3 +238,84 @@ scenarios:
       jetty: 400
       undertow: 400
     note: 三家一致
+
+  - id: graceful-shutdown-inflight
+    title: 优雅停机时在途请求的状态码
+    metric: status
+    expected:
+      tomcat: 200
+      jetty: 200
+      undertow: 200
+    note: 三家一致，都会等在途请求跑完
+
+  - id: immediate-shutdown-inflight
+    title: 立即停机时在途请求的状态码
+    metric: status
+    expected:
+      tomcat: 0
+      jetty: 0
+      undertow: 0
+    note: 请求被掐断，客户端拿不到响应（0 表示没有响应）
+
+  - id: chunked-body
+    title: "用 Transfer-Encoding: chunked 发送请求体时的状态码"
+    metric: status
+    expected:
+      tomcat: 200
+      jetty: 200
+      undertow: 200
+    note: 三家一致
+
+  - id: chunked-trailers
+    title: chunked 请求体带 trailer 时的状态码
+    metric: status
+    expected:
+      tomcat: 200
+      jetty: 200
+      undertow: 200
+    note: 三家一致，trailer 本身被忽略
+
+  - id: cl-te-conflict
+    title: 同时带 Content-Length 和 Transfer-Encoding 时的状态码
+    metric: status
+    expected:
+      tomcat: 200
+      jetty: 400
+      undertow: 400
+    note: 只有 tomcat 收下了冲突请求（按 chunked 解析，忽略 CL）
+
+  - id: expect-100-interim
+    title: "Expect: 100-continue 的中间响应"
+    metric: text
+    expected:
+      tomcat: 100 Continue
+      jetty: 100 Continue
+      undertow: 100 Continue
+    note: 三家都先回 100 再收 body
+
+  - id: expect-100-final
+    title: "Expect: 100-continue 之后的最终状态码"
+    metric: status
+    expected:
+      tomcat: 200
+      jetty: 200
+      undertow: 200
+    note: 三家一致
+
+  - id: h2c-upgrade-status
+    title: "带 Upgrade: h2c 头协商时的状态码"
+    metric: status
+    expected:
+      tomcat: 101
+      jetty: 101
+      undertow: 101
+    note: 三家都认 Upgrade 头
+
+  - id: h2c-preface-outcome
+    title: 直接发 HTTP/2 preface 的结果
+    metric: text
+    expected:
+      tomcat: settings
+      jetty: settings
+      undertow: "(无响应)"
+    note: undertow 只认 Upgrade 头，不认 preface
