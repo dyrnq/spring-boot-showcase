@@ -136,6 +136,23 @@ java -jar undertow/target/undertow-0.0.1-SNAPSHOT.jar
 | Expect: 100-continue 之后的最终状态码 | 200 | 200 | 200 | 三家一致 |
 | 带 Upgrade: h2c 头协商时的状态码 | 101 | 101 | 101 | 三家都认 Upgrade 头 |
 | 直接发 HTTP/2 preface 的结果 | settings | settings | (无响应) | undertow 只认 Upgrade 头，不认 preface |
+| boundary 不带引号时的状态码 | 200 | 200 | 200 | RFC 7578 允许这么写，三家一致 |
+| boundary 带引号时的状态码 | 200 | 200 | 200 | 三家一致 |
+| 文件内容里含 boundary 字符串时的状态码 | 200 | 200 | 200 | 不是分隔符（分隔符前面得有 CRLF），三家一致 |
+| 文件内容里含完整分隔符时的状态码 | 400 | 400 | 400 | 被当成新 part 的开头，后面就没有结束 boundary 了 |
+| 空文件 part 时的状态码 | 200 | 200 | 200 | 三家一致，存下一个 0 字节的文件 |
+| 字段 part 在前、文件 part 在后时的状态码 | 200 | 200 | 200 | 三家一致 |
+| 文件 part 在前、字段 part 在后时的状态码 | 200 | 200 | 200 | 三家一致 |
+| 缺结束 boundary 时的状态码 | 400 | 400 | 400 | 三家一致，body 不完整 |
+| 用 filename*= (RFC 5987) 传文件名时的状态码 | 200 | 200 | 200 | 三家一致 |
+| filename*= 传中文名时解出来的文件名 | 中文名.txt | 中文名.txt | 中文名.txt | 三家都按 RFC 5987 解码 |
+| 重复 Content-Disposition 时选中的文件名 | dup.txt | dup.txt | other-dup.txt | undertow 取最后一个，tomcat / jetty 取第一个 |
+| part 缺 Content-Type 时的状态码 | 200 | 200 | 200 | 三家一致 |
+| part 头名小写时的状态码 | 200 | 200 | 200 | 头名大小写不敏感，三家一致 |
+| part 带 Content-Encoding: gzip 时的状态码 | 200 | 200 | 200 | 三家一致 |
+| gzip 的 part 落盘后有没有被解压 | false | false | false | 三家都原样存盘，Content-Encoding 不影响落盘内容 |
+| 第一次上传某个文件名时的状态码 | 200 | 200 | 200 | 三家一致 |
+| 重复上传同名文件时的状态码 | 417 | 417 | 417 | 是应用层行为：save() 拷贝时不覆盖同名文件，撞上 FileAlreadyExistsException |
 <!-- matrix:end -->
 
 下面几节展开讲这些差异的成因。
