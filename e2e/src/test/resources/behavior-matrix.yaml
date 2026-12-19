@@ -40,3 +40,201 @@ scenarios:
       jetty: 200
       undertow: 200
     note: 只有 tomcat 限制 part 头长度
+
+  - id: compress-json
+    title: application/json 响应会被 gzip 压缩
+    metric: boolean
+    expected:
+      tomcat: true
+      jetty: true
+      undertow: true
+    note: 三家一致
+
+  - id: compress-text
+    title: text/plain 响应会被 gzip 压缩
+    metric: boolean
+    expected:
+      tomcat: true
+      jetty: true
+      undertow: true
+    note: 三家一致
+
+  - id: compress-binary
+    title: application/octet-stream 响应会被 gzip 压缩
+    metric: boolean
+    expected:
+      tomcat: false
+      jetty: false
+      undertow: false
+    note: 不在默认白名单里，三家一致
+
+  - id: compressed-response-framing
+    title: 压缩响应怎么分帧
+    metric: text
+    expected:
+      tomcat: chunked
+      jetty: content-length
+      undertow: chunked
+    note: jetty 压完再发，另两个边压边发
+
+  - id: vary-header
+    title: 压缩响应里的 Vary 头
+    metric: text
+    expected:
+      tomcat: accept-encoding
+      jetty: Accept-Encoding
+      undertow: "(没有)"
+    note: undertow 不发 Vary，缓存会串味
+
+  - id: conditional-304
+    title: 条件请求命中时的状态码
+    metric: status
+    expected:
+      tomcat: 304
+      jetty: 304
+      undertow: 304
+    note: 三家一致
+
+  - id: not-modified-content-length
+    title: 304 响应会带 Content-Length 头
+    metric: boolean
+    expected:
+      tomcat: false
+      jetty: true
+      undertow: false
+    note: "只有 jetty 会补 Content-Length: 0"
+
+  - id: unmapped-path-status
+    title: 请求没有映射的路径时的状态码
+    metric: status
+    expected:
+      tomcat: 404
+      jetty: 404
+      undertow: 404
+    note: 三家一致
+
+  - id: unmapped-path-content-type
+    title: 请求没有映射的路径时的响应 Content-Type
+    metric: text
+    expected:
+      tomcat: application/json
+      jetty: application/json
+      undertow: application/json
+    note: 走的是 Spring 的错误页，不是容器自己的
+
+  - id: malformed-no-host
+    title: HTTP/1.1 请求缺少 Host 头时的状态码
+    metric: status
+    expected:
+      tomcat: 400
+      jetty: 400
+      undertow: 400
+    note: 三家一致
+
+  - id: malformed-request-line
+    title: 请求行里有三个 token 时的状态码
+    metric: status
+    expected:
+      tomcat: 400
+      jetty: 400
+      undertow: 400
+    note: 三家一致
+
+  - id: malformed-header-name
+    title: 头名里带空格时的状态码
+    metric: status
+    expected:
+      tomcat: 400
+      jetty: 400
+      undertow: 200
+    note: undertow 宽松解析，把带空格的头名放过去了
+
+  - id: malformed-long-uri
+    title: 16KB 的 URI 时的状态码
+    metric: status
+    expected:
+      tomcat: 200
+      jetty: 200
+      undertow: 200
+    note: 没有单独的 URI 长度限制
+
+  - id: url-normalization-double-slash
+    title: 请求 //get 时的状态码
+    metric: status
+    expected:
+      tomcat: 404
+      jetty: 400
+      undertow: 404
+    note: jetty 直接拒 // 开头的路径，另两个交给 Spring 匹配不上
+
+  - id: url-normalization-dot-segment
+    title: 请求 /a/../get 时的状态码
+    metric: status
+    expected:
+      tomcat: 404
+      jetty: 404
+      undertow: 404
+    note: 三家都不折叠 ..，路径原样交给 Spring
+
+  - id: url-normalization-encoded-dot
+    title: 请求 /%2e%2e/get 时的状态码
+    metric: status
+    expected:
+      tomcat: 400
+      jetty: 400
+      undertow: 404
+    note: tomcat / jetty 解出 .. 后直接拒，undertow 不管
+
+  - id: url-normalization-encoded-dot-single
+    title: 请求 /%2e/get 时的状态码
+    metric: status
+    expected:
+      tomcat: 404
+      jetty: 400
+      undertow: 404
+    note: jetty 的 URI 合规检查更严，单个 %2e 也拒
+
+  - id: url-normalization-jsessionid
+    title: 请求 /get;jsessionid=abc 时的状态码
+    metric: status
+    expected:
+      tomcat: 200
+      jetty: 200
+      undertow: 200
+    note: 三家一致，;jsessionid= 被剥掉
+
+  - id: url-normalization-backslash
+    title: 请求 /get\\ 时的状态码
+    metric: status
+    expected:
+      tomcat: 400
+      jetty: 400
+      undertow: 400
+    note: 三家一致
+
+  - id: url-normalization-dot-file
+    title: 请求 /files/%2e 时的状态码
+    metric: status
+    expected:
+      tomcat: 400
+      jetty: 400
+      undertow: 400
+    note: "%2e 会被解成 .，指向 uploads 目录本身"
+
+  - id: url-normalization-dot-file-delete
+    title: 删除 /files/%2e 时的状态码
+    metric: status
+    expected:
+      tomcat: 400
+      jetty: 400
+      undertow: 400
+    note: "修之前会把整个 uploads 目录删掉，见 issue #7"
+
+  - id: url-normalization-encoded-slash
+    title: 请求 /files/..%2f..%2fetc%2fpasswd 时的状态码
+    metric: status
+    expected:
+      tomcat: 400
+      jetty: 400
+      undertow: 400
+    note: 三家一致

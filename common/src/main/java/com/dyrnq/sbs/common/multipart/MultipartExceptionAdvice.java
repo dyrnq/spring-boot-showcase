@@ -40,6 +40,18 @@ public class MultipartExceptionAdvice {
                 .body(new ResponseMessage("multipart 请求解析失败: " + e.getMessage()));
     }
 
+    /**
+     * 非法文件名统一返回 400 和同一套响应体。
+     *
+     * <p>{@code FilesController#getFile} 没有自己兜住这个异常，
+     * 没有这里的兜底就会落到 Spring 默认的错误页上，
+     * 和 {@code deleteFile} 返回的响应体对不上。</p>
+     */
+    @ExceptionHandler(InvalidFileNameException.class)
+    public ResponseEntity<ResponseMessage> handleInvalidFileName(InvalidFileNameException e) {
+        return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(new ResponseMessage(e.getMessage()));
+    }
+
     private ResponseEntity<ResponseMessage> tooLarge(Throwable e) {
         return ResponseEntity.status(HttpStatus.PAYLOAD_TOO_LARGE)
                 .body(new ResponseMessage("上传内容超过大小限制: " + e.getMessage()));

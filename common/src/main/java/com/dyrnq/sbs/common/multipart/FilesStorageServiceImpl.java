@@ -96,10 +96,26 @@ public class FilesStorageServiceImpl implements FilesStorageService {
      *
      * <p>文件名里如果带有 {@code ../} 之类的片段，归一化之后就会落到 {@code root} 之外，
      * 这里直接判定为非法。</p>
+     *
+     * <p>还要挡掉两种「落在 root 里、但不是文件」的情况：</p>
+     *
+     * <ul>
+     *   <li>文件名带路径分隔符：{@code uploads/sub/file} 这种子目录不是本服务建的，
+     *       直接按非法文件名处理，避免拿它去试探子目录；</li>
+     *   <li>文件名归一化之后就是 root 本身：{@code root.resolve(".").normalize()} 等于
+     *       {@code root}，{@code startsWith(root)} 依然成立，于是 {@code DELETE /files/%2e}
+     *       会把整个 {@code uploads} 目录当成待删的文件删掉。</li>
+     * </ul>
      */
     private Path resolve(String filename) {
+        if (filename == null || filename.isBlank()) {
+            throw new InvalidFileNameException("文件名不能为空");
+        }
+        if (filename.indexOf('/') >= 0 || filename.indexOf('\\') >= 0) {
+            throw new InvalidFileNameException("文件名不能包含路径分隔符: " + filename);
+        }
         Path resolved = root.resolve(filename).normalize();
-        if (!resolved.startsWith(root)) {
+        if (!resolved.startsWith(root) || resolved.equals(root)) {
             throw new InvalidFileNameException("非法的文件路径: " + filename);
         }
         return resolved;

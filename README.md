@@ -105,6 +105,28 @@ java -jar undertow/target/undertow-0.0.1-SNAPSHOT.jar
 | gzip 压缩阈值（能被压缩的最小响应字节数） | 2048 | 2048 | 2049 | undertow 是 > 2048，差一个字节 |
 | 请求头超过 32KB 上限时的状态码 | 400 | 431 | 400 | Jetty 用语义更准的 431 |
 | part 头超过 512 字节时的状态码 | 413 | 200 | 200 | 只有 tomcat 限制 part 头长度 |
+| application/json 响应会被 gzip 压缩 | true | true | true | 三家一致 |
+| text/plain 响应会被 gzip 压缩 | true | true | true | 三家一致 |
+| application/octet-stream 响应会被 gzip 压缩 | false | false | false | 不在默认白名单里，三家一致 |
+| 压缩响应怎么分帧 | chunked | content-length | chunked | jetty 压完再发，另两个边压边发 |
+| 压缩响应里的 Vary 头 | accept-encoding | Accept-Encoding | (没有) | undertow 不发 Vary，缓存会串味 |
+| 条件请求命中时的状态码 | 304 | 304 | 304 | 三家一致 |
+| 304 响应会带 Content-Length 头 | false | true | false | 只有 jetty 会补 Content-Length: 0 |
+| 请求没有映射的路径时的状态码 | 404 | 404 | 404 | 三家一致 |
+| 请求没有映射的路径时的响应 Content-Type | application/json | application/json | application/json | 走的是 Spring 的错误页，不是容器自己的 |
+| HTTP/1.1 请求缺少 Host 头时的状态码 | 400 | 400 | 400 | 三家一致 |
+| 请求行里有三个 token 时的状态码 | 400 | 400 | 400 | 三家一致 |
+| 头名里带空格时的状态码 | 400 | 400 | 200 | undertow 宽松解析，把带空格的头名放过去了 |
+| 16KB 的 URI 时的状态码 | 200 | 200 | 200 | 没有单独的 URI 长度限制 |
+| 请求 //get 时的状态码 | 404 | 400 | 404 | jetty 直接拒 // 开头的路径，另两个交给 Spring 匹配不上 |
+| 请求 /a/../get 时的状态码 | 404 | 404 | 404 | 三家都不折叠 ..，路径原样交给 Spring |
+| 请求 /%2e%2e/get 时的状态码 | 400 | 400 | 404 | tomcat / jetty 解出 .. 后直接拒，undertow 不管 |
+| 请求 /%2e/get 时的状态码 | 404 | 400 | 404 | jetty 的 URI 合规检查更严，单个 %2e 也拒 |
+| 请求 /get;jsessionid=abc 时的状态码 | 200 | 200 | 200 | 三家一致，;jsessionid= 被剥掉 |
+| 请求 /get\\ 时的状态码 | 400 | 400 | 400 | 三家一致 |
+| 请求 /files/%2e 时的状态码 | 400 | 400 | 400 | %2e 会被解成 .，指向 uploads 目录本身 |
+| 删除 /files/%2e 时的状态码 | 400 | 400 | 400 | 修之前会把整个 uploads 目录删掉，见 issue #7 |
+| 请求 /files/..%2f..%2fetc%2fpasswd 时的状态码 | 400 | 400 | 400 | 三家一致 |
 <!-- matrix:end -->
 
 下面几节展开讲这些差异的成因。
