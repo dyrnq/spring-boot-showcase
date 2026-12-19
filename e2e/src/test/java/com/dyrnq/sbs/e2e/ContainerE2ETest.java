@@ -34,23 +34,13 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @ExtendWith(ContainerLogDumpExtension.class)
 class ContainerE2ETest {
 
-    private static final List<String> ALL_CONTAINERS = List.of("tomcat", "jetty", "undertow");
-
     /**
      * 容器之间有差异的期望值统一放在行为矩阵里，README 上那张表也由它生成。
      */
     private static final BehaviorMatrix MATRIX = BehaviorMatrix.load();
 
     static Stream<String> containers() {
-        String selected = System.getProperty("e2e.container", System.getenv("E2E_CONTAINER"));
-        List<String> selectedModules = (selected == null || selected.isBlank())
-                ? ALL_CONTAINERS
-                : Stream.of(selected.split(",")).map(String::trim).filter(s -> !s.isEmpty()).toList();
-
-        for (String module : selectedModules) {
-            assertTrue(ALL_CONTAINERS.contains(module), "未知的容器模块: " + module);
-        }
-        return selectedModules.stream();
+        return Containers.stream();
     }
 
     @ParameterizedTest(name = "[{0}] 容器对外行为一致")
