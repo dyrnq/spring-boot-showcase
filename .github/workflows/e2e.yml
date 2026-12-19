@@ -33,7 +33,7 @@ jobs:
       max-parallel: 1
       matrix:
         # 项目以 JDK 17 为目标编译，同时确认在新版 JDK 上也能正常构建
-        jdk: [ '17', '21' ]
+        jdk: [ '17', '21', '25' ]
     steps:
       - uses: actions/checkout@v7
 

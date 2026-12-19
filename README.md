@@ -48,7 +48,7 @@ spring-boot-showcase
 # 打包全部模块
 ./mvnw clean package -DskipTests
 
-# 跑端到端测试（会真实启动三个容器，约 15 秒）
+# 跑端到端测试（会真实启动三个容器，约 3 分钟）
 ./mvnw clean verify
 
 # 只跑某一个容器
@@ -81,6 +81,10 @@ java -jar undertow/target/undertow-0.0.1-SNAPSHOT.jar
 | `/files/{filename}` | DELETE | `@PathVariable` | 删除文件 |
 | `/upload-part` | POST | `@RequestPart` ×3 | `token` / `sign` 文本 part + `file` 文件 part，返回 sha256 |
 | `/upload-part-json` | POST | `@RequestPart` ×2 | `json` part（`application/json`）+ `file` part |
+| `/probe/text/{size}` | GET | `@PathVariable int` | 返回 size 字节 `text/plain`，探测**压缩 mime-types** |
+| `/probe/binary/{size}` | GET | `@PathVariable int` | 返回 size 字节 `application/octet-stream`，同上 |
+| `/probe/etag/{size}` | GET | `@PathVariable int` | 带 `ETag` / `Last-Modified`，探测**条件请求 304** |
+| `/probe/slow?ms=N` | GET | `@RequestParam int` | 睡 N 毫秒再返回，用来制造**优雅停机**的在途请求 |
 
 响应体统一为 `ResponseDTO<T>`：
 
@@ -264,7 +268,89 @@ Jetty 用的是语义更准确的 431，另外两个是 400。
 > tomcat 会把"part 头超限"报成 **500**。现在由 `common` 里的 `MultipartExceptionAdvice`
 > 统一收敛成 400 / 413，三个容器的对外表现一致。
 
-### 6. 客户端 × 容器矩阵
+### 6. multipart 边界场景
+
+除了上面那几个错误处理场景，还有一批"写法上有点怪但未必错"的 multipart 写法：
+
+| 场景 | tomcat | jetty | undertow |
+|---|---|---|---|
+| boundary 不带引号 | 200 | 200 | 200 |
+| boundary 带引号 | 200 | 200 | 200 |
+| 文件内容里含 boundary 字符串 | 200 | 200 | 200 |
+| 文件内容里含完整分隔符 | 400 | 400 | 400 |
+| 空文件 part | 200 | 200 | 200 |
+| 字段 part 在前、文件 part 在后 | 200 | 200 | 200 |
+| 文件 part 在前、字段 part 在后 | 200 | 200 | 200 |
+| 缺结束 boundary | 400 | 400 | 400 |
+| `filename*=`（RFC 5987）传中文名 | 200 | 200 | 200 |
+| part 缺 `Content-Type` | 200 | 200 | 200 |
+| part 头名小写 | 200 | 200 | 200 |
+| `Content-Encoding: gzip` 的 part | 200 | 200 | 200 |
+| 重复上传同名文件 | 417 | 417 | 417 |
+
+唯一有分歧的是**重复 `Content-Disposition`**：tomcat / jetty 取第一个，undertow 取最后一个。
+同一个 part 上写两个 `Content-Disposition` 头，RFC 7578 没说该怎么办，三家各行其是。
+
+另外三点：
+
+- **文件内容里含完整分隔符会被当成新 part 的开头**（`--boundary` 前面得有 CRLF 才算分隔符，
+  所以光有 boundary 字符串没事）。解析到一半发现后面没有结束 boundary，三家都报 400。
+- **`Content-Encoding: gzip` 的 part 三家都原样落盘**，不解压 ——
+  落盘内容的 sha256 和 gzip 之后的一致，和原文不一致。
+- **重复上传同名文件返回 417**，这是应用层行为不是容器行为：`/upload` 走的 `save()`
+  拷贝时不覆盖同名文件，第二次撞上 `FileAlreadyExistsException`，
+  落到 controller 的兜底分支就是 417（`/upload-part` 走的 `store()` 会覆盖，返回 200）。
+
+### 7. 原始协议
+
+有些请求 JDK 自带的 HttpClient 造不出来，只能走裸 socket。
+
+| 场景 | tomcat | jetty | undertow |
+|---|---|---|---|
+| `Transfer-Encoding: chunked` 请求体 | 200 | 200 | 200 |
+| chunked 请求体带 trailer | 200 | 200 | 200 |
+| 同时带 `Content-Length` 和 `Transfer-Encoding` | **200** | 400 | 400 |
+| `Expect: 100-continue` 的中间响应 | 100 Continue | 100 Continue | 100 Continue |
+| 带 `Upgrade: h2c` 头协商 | 101 | 101 | 101 |
+| 直接发 HTTP/2 preface | settings | settings | **(无响应)** |
+
+- **CL + TE 冲突只有 tomcat 收下了**。RFC 9112 规定这种请求必须拒绝，否则就是请求走私的入口；
+  tomcat 是按 chunked 解析、忽略 `Content-Length`，jetty 和 undertow 直接 400。
+- **h2c 只有 undertow 不认 preface**。`server.http2.enabled=true` 之后，
+  tomcat 和 jetty 都回 SETTINGS 帧；undertow 只认 `Upgrade: h2c` 头，
+  直接发 preface 它理都不理 —— Boot 里 undertow 的 HTTP/2 走的是 ALPN，只支持 TLS 上的 h2。
+
+  Jetty 要有 `org.eclipse.jetty.http2:jetty-http2-server` 才能用 HTTP/2，这个依赖只在 `jetty` 模块里加。
+
+**慢速请求的超时开关三家完全不通用**：
+
+| 容器 | 属性 |
+|---|---|
+| tomcat | `server.tomcat.connection-timeout` |
+| jetty | `server.jetty.connection-idle-timeout` |
+| undertow | `server.undertow.options.socket.READ_TIMEOUT` |
+
+通用的 `server.connection-timeout` 在 Boot 3.4.13 里**只对 reactive 栈生效**
+（`ServerProperties.getConnectionTimeout()` 全仓库只有一个调用方：`NettyWebServerFactoryCustomizer`），
+Servlet 容器上配了也没用。
+
+undertow 那个 `server.undertow.no-request-timeout` 同样不生效：
+Boot 把它写进 undertow 的 **server** option map，而 undertow 的 `HttpReadListener`
+是从 **connection** option map 里读的，两边对不上，实测还是 undertow 自己的默认值 60000ms。
+
+### 8. 优雅停机
+
+`server.shutdown` 默认 `graceful`。收到 SIGTERM 之后：
+
+| 停机方式 | 在途请求 | tomcat | jetty | undertow |
+|---|---|---|---|---|
+| `graceful`（默认） | 跑完再退出 | 200 | 200 | 200 |
+| `immediate` | 直接掐断 | 无响应 | 无响应 | 无响应 |
+
+在途请求用 `/probe/slow?ms=3000` 制造，靠容器日志里的一行来同步"请求已经进到应用了"，
+不靠固定 sleep 猜时机。停机等待的上限是 `spring.lifecycle.timeout-per-shutdown-phase`，默认 30s。
+
+### 9. 客户端 × 容器矩阵
 
 `httpclient` 模块里的两个样例已经重构成可复用的客户端类：
 
@@ -332,6 +418,13 @@ Nginx 侧通过 `host.docker.internal` 访问宿主机上的容器，端口对�
 - 基础接口与 JSON 序列化
 - gzip 压缩阈值（按容器区分断言）
 - 请求头超限状态码（按容器区分断言）
+- 压缩响应的 mime-types、ETag / 304、错误响应体格式
+- 畸形请求（缺 Host、非法请求行、非法头名）与 URL 规范化
+- 原始协议：chunked、CL + TE 冲突、`Expect: 100-continue`、h2c 协商、慢速请求超时
+- multipart 边界：boundary 引号、内容含分隔符、空 part、part 顺序、`filename*=`、
+  重复 `Content-Disposition`、缺 `Content-Type`、`Content-Encoding: gzip`
+- 优雅停机与立即停机对在途请求的影响
+- 客户端 × 容器矩阵（HttpClient 5 与 OkHttp）
 - `@ModelAttribute` / `@RequestBody` 绑定与中文编码
 - 转发头处理（`X-Remote-Addr` / `X-Scheme`）
 - 文件上传、列表、下载、删除全链路
@@ -340,7 +433,22 @@ Nginx 侧通过 `host.docker.internal` 访问宿主机上的容器，端口对�
 - `Content-Transfer-Encoding: base64` 与 part 头长度的容器差异（按容器区分断言）
 - **路径穿越防护**（见下）
 
-CI 配置在 `.github/workflows/e2e.yml`：按容器拆成三个 matrix job 跑，另有一个 JDK 17 / 21 的构建矩阵。
+测试类按主题拆开，每个类一个 `@ParameterizedTest`，一个容器只起一次进程：
+
+| 测试类 | 覆盖 |
+|---|---|
+| `ContainerE2ETest` | 基础接口、JSON、模型绑定、转发头、文件 CRUD |
+| `ResponseBehaviorE2ETest` | 压缩 mime-types、304/ETag、错误响应体格式 |
+| `MalformedRequestE2ETest` | 畸形请求与 URL 规范化 |
+| `ProtocolE2ETest` | 原始协议与 h2c 协商 |
+| `MultipartEdgeCaseE2ETest` | multipart 边界场景 |
+| `ShutdownE2ETest` | 优雅停机 |
+| `ClientMatrixE2ETest` | 客户端 × 容器矩阵 |
+
+**结论和断言共用一份数据**：`e2e/src/test/resources/behavior-matrix.yaml` 是唯一来源，
+README 里那张表由它渲染，断言也从它取值，改了矩阵忘了同步文档会让 CI 直接红。
+
+CI 配置在 `.github/workflows/e2e.yml`：按容器拆成三个 matrix job 跑，另有一个 JDK 17 / 21 / 25 的构建矩阵。
 
 Maven 依赖下载做了三层保护 —— GitHub runner 的出口 IP 是共享的，job 冷启动时很容易被 Maven Central 限流（429）：
 
@@ -370,7 +478,7 @@ Maven 依赖下载做了三层保护 —— GitHub runner 的出口 IP 是共享
 ## 技术栈
 
 - Spring Boot 3.4.13（Spring Framework 6.2.15）
-- JDK 17 编译，CI 同时验证 JDK 17 / 21
+- JDK 17 编译，CI 同时验证 JDK 17 / 21 / 25
 - hutool 5.8.48、commons-lang3 3.22.0
 - 客户端样例：Apache HttpClient 5.7、OkHttp 4.12.0
 - 测试：JUnit 5 + JDK 自带 `HttpClient`（无额外测试依赖）
