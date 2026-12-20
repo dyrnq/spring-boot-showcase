@@ -589,3 +589,205 @@ scenarios:
       jetty: "multipart/form-data; boundary=<uuid>"
       undertow: "multipart/form-data; boundary=<uuid>"
     note: 不带 charset，boundary 就是一个裸 UUID
+
+  # ---- 差分测试发现的差异 ----
+  # 这些是 DifferentialE2ETest 随机撞出来、然后由 DifferentialFindingE2ETest
+  # 固化成固定请求的；固定请求和期望值都在上面那个测试类里。
+
+  - id: malformed-empty-uri
+    title: 请求行里 URI 为空时的状态码
+    metric: status
+    expected:
+      tomcat: 0
+      jetty: 505
+      undertow: 400
+    note: "tomcat 按 HTTP/0.9 回了一段没有状态行的正文，这里记成 0"
+
+  - id: malformed-no-version
+    title: 请求行没写协议版本时的状态码
+    metric: status
+    expected:
+      tomcat: 0
+      jetty: 505
+      undertow: 400
+    note: "同样是 tomcat 认 HTTP/0.9，jetty 回 505"
+
+  - id: malformed-version-http2
+    title: 请求行写 HTTP/2.0 时的状态码
+    metric: status
+    expected:
+      tomcat: 505
+      jetty: 426
+      undertow: 400
+    note: "jetty 用 426 Upgrade Required"
+
+  - id: malformed-version-http1.2
+    title: 请求行写 HTTP/1.2 时的状态码
+    metric: status
+    expected:
+      tomcat: 505
+      jetty: 505
+      undertow: 400
+    note: "只有 undertow 用 400"
+
+  - id: malformed-version-http0.9
+    title: 请求行写 HTTP/0.9 时的状态码
+    metric: status
+    expected:
+      tomcat: 505
+      jetty: 505
+      undertow: 200
+    note: "undertow 照着 HTTP/0.9 把请求处理了"
+
+  - id: malformed-version-garbage
+    title: 请求行的协议版本乱写时的状态码
+    metric: status
+    expected:
+      tomcat: 400
+      jetty: 505
+      undertow: 400
+    note: "jetty 回 505 Unknown Version"
+
+  - id: malformed-leading-blank-line
+    title: 请求行前面多了一个空行时的状态码
+    metric: status
+    expected:
+      tomcat: 200
+      jetty: 200
+      undertow: 400
+    note: "undertow 不跳空行，另两个跳过去照常处理"
+
+  - id: uri-too-long
+    title: URI 超过 32KB 上限时的状态码
+    metric: status
+    expected:
+      tomcat: 400
+      jetty: 414
+      undertow: 400
+    note: "jetty 用语义更准的 414 URI Too Long"
+
+  - id: options-asterisk
+    title: 请求 OPTIONS * 时的状态码
+    metric: status
+    expected:
+      tomcat: 200
+      jetty: 404
+      undertow: 500
+    note: "只有 tomcat 认星号形式"
+
+  - id: url-normalization-fragment
+    title: 请求 /get#fragment 时的状态码
+    metric: status
+    expected:
+      tomcat: 400
+      jetty: 200
+      undertow: 400
+    note: "jetty 把 fragment 剥掉了，tomcat / undertow 直接拒"
+
+  - id: malformed-empty-header-name
+    title: 头名为空时的状态码
+    metric: status
+    expected:
+      tomcat: 400
+      jetty: 400
+      undertow: 200
+    note: "undertow 宽松解析，把空头名放过去了"
+
+  - id: malformed-header-no-colon
+    title: 头行没有冒号时的状态码
+    metric: status
+    expected:
+      tomcat: 400
+      jetty: 400
+      undertow: 200
+    note: "undertow 宽松解析"
+
+  - id: malformed-header-name-trailing-space
+    title: 头名带尾随空格时的状态码
+    metric: status
+    expected:
+      tomcat: 400
+      jetty: 400
+      undertow: 200
+    note: "undertow 宽松解析"
+
+  - id: duplicate-transfer-encoding
+    title: Transfer-Encoding 写了两遍 chunked 时的状态码
+    metric: status
+    expected:
+      tomcat: 400
+      jetty: 400
+      undertow: 200
+    note: "只有 undertow 收下了"
+
+  - id: transfer-encoding-unknown
+    title: Transfer-Encoding 写了容器不认识的编码时的状态码
+    metric: status
+    expected:
+      tomcat: 501
+      jetty: 400
+      undertow: 200
+    note: "tomcat 回 501 Not Implemented，undertow 直接忽略这个头"
+
+  - id: header-obs-fold
+    title: 头值用老式折行时的状态码
+    metric: status
+    expected:
+      tomcat: 200
+      jetty: 400
+      undertow: 200
+    note: "jetty 不支持折行"
+
+  - id: multipart-empty-boundary
+    title: multipart 的 boundary 参数是空时的状态码
+    metric: status
+    expected:
+      tomcat: 400
+      jetty: 400
+      undertow: 500
+    note: "undertow 直接 500"
+
+  - id: multipart-delimiter-followed-by-part-header
+    title: 文件内容里藏了分隔符且后面跟着 part 头时的状态码
+    metric: status
+    expected:
+      tomcat: 400
+      jetty: 200
+      undertow: 400
+    note: "jetty 把藏起来的分隔符当成真的第二个 part（内容为空），另两个判整个请求失败"
+
+  - id: multipart-content-length-mismatch
+    title: multipart 的 Content-Length 比实际长度大时的状态码
+    metric: status
+    expected:
+      tomcat: 200
+      jetty: 400
+      undertow: 400
+    note: "tomcat 收下并落盘，jetty / undertow 判请求不完整"
+
+  - id: multipart-part-header-no-colon
+    title: part 头里有一行没有冒号时的状态码
+    metric: status
+    expected:
+      tomcat: 200
+      jetty: 400
+      undertow: 400
+    note: "只有 tomcat 忽略那一行"
+
+  - id: multipart-mixed-subtype
+    title: multipart 的子类型写成 multipart/mixed 时的状态码
+    metric: status
+    expected:
+      tomcat: 200
+      jetty: 400
+      undertow: 400
+    note: "只有 tomcat 收 mixed"
+
+  - id: multipart-uppercase-boundary-param
+    title: multipart 的 boundary 参数名大写时的状态码
+    metric: status
+    expected:
+      tomcat: 200
+      jetty: 400
+      undertow: 400
+    note: "只有 tomcat 认 BOUNDARY="

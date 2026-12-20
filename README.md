@@ -172,6 +172,28 @@ java -jar undertow/target/undertow-0.0.1-SNAPSHOT.jar
 | OkHttp 的请求体怎么分帧 | content-length | content-length | content-length | 和容器无关 |
 | HttpClient 5 发的 Content-Type | multipart/form-data; charset=ISO-8859-1; boundary=httpclient_boundary_<uuid> | multipart/form-data; charset=ISO-8859-1; boundary=httpclient_boundary_<uuid> | multipart/form-data; charset=ISO-8859-1; boundary=httpclient_boundary_<uuid> | 整体 charset 是 ISO-8859-1，boundary 带前缀 |
 | OkHttp 发的 Content-Type | multipart/form-data; boundary=<uuid> | multipart/form-data; boundary=<uuid> | multipart/form-data; boundary=<uuid> | 不带 charset，boundary 就是一个裸 UUID |
+| 请求行里 URI 为空时的状态码 | 0 | 505 | 400 | tomcat 按 HTTP/0.9 回了一段没有状态行的正文，这里记成 0 |
+| 请求行没写协议版本时的状态码 | 0 | 505 | 400 | 同样是 tomcat 认 HTTP/0.9，jetty 回 505 |
+| 请求行写 HTTP/2.0 时的状态码 | 505 | 426 | 400 | jetty 用 426 Upgrade Required |
+| 请求行写 HTTP/1.2 时的状态码 | 505 | 505 | 400 | 只有 undertow 用 400 |
+| 请求行写 HTTP/0.9 时的状态码 | 505 | 505 | 200 | undertow 照着 HTTP/0.9 把请求处理了 |
+| 请求行的协议版本乱写时的状态码 | 400 | 505 | 400 | jetty 回 505 Unknown Version |
+| 请求行前面多了一个空行时的状态码 | 200 | 200 | 400 | undertow 不跳空行，另两个跳过去照常处理 |
+| URI 超过 32KB 上限时的状态码 | 400 | 414 | 400 | jetty 用语义更准的 414 URI Too Long |
+| 请求 OPTIONS * 时的状态码 | 200 | 404 | 500 | 只有 tomcat 认星号形式 |
+| 请求 /get#fragment 时的状态码 | 400 | 200 | 400 | jetty 把 fragment 剥掉了，tomcat / undertow 直接拒 |
+| 头名为空时的状态码 | 400 | 400 | 200 | undertow 宽松解析，把空头名放过去了 |
+| 头行没有冒号时的状态码 | 400 | 400 | 200 | undertow 宽松解析 |
+| 头名带尾随空格时的状态码 | 400 | 400 | 200 | undertow 宽松解析 |
+| Transfer-Encoding 写了两遍 chunked 时的状态码 | 400 | 400 | 200 | 只有 undertow 收下了 |
+| Transfer-Encoding 写了容器不认识的编码时的状态码 | 501 | 400 | 200 | tomcat 回 501 Not Implemented，undertow 直接忽略这个头 |
+| 头值用老式折行时的状态码 | 200 | 400 | 200 | jetty 不支持折行 |
+| multipart 的 boundary 参数是空时的状态码 | 400 | 400 | 500 | undertow 直接 500 |
+| 文件内容里藏了分隔符且后面跟着 part 头时的状态码 | 400 | 200 | 400 | jetty 把藏起来的分隔符当成真的第二个 part（内容为空），另两个判整个请求失败 |
+| multipart 的 Content-Length 比实际长度大时的状态码 | 200 | 400 | 400 | tomcat 收下并落盘，jetty / undertow 判请求不完整 |
+| part 头里有一行没有冒号时的状态码 | 200 | 400 | 400 | 只有 tomcat 忽略那一行 |
+| multipart 的子类型写成 multipart/mixed 时的状态码 | 200 | 400 | 400 | 只有 tomcat 收 mixed |
+| multipart 的 boundary 参数名大写时的状态码 | 200 | 400 | 400 | 只有 tomcat 认 BOUNDARY= |
 <!-- matrix:end -->
 
 下面几节展开讲这些差异的成因。
@@ -629,6 +651,7 @@ Nginx 侧通过 `host.docker.internal` 访问宿主机上的容器，端口对�
 | `ClientMatrixE2ETest` | 客户端 × 容器矩阵 |
 | `PropertyProbeE2ETest` | `server.*` 配置属性支持矩阵 |
 | `DifferentialE2ETest` | 差分测试：随机畸形请求打三个容器，找没登记过的差异 |
+| `DifferentialFindingE2ETest` | 差分测试发现的差异，固化成固定断言 |
 
 **结论和断言共用一份数据**：`e2e/src/test/resources/behavior-matrix.yaml` 和
 `e2e/src/test/resources/property-matrix.yaml` 是唯一来源，
