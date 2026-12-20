@@ -5,7 +5,8 @@
 一套跑在 **Spring Boot 3.4.13** 上的容器行为对照实验。
 
 同一份业务代码分别挂在 **Tomcat / Jetty / Undertow** 三种嵌入式容器上启动，配合 Nginx 反向代理与 mitmproxy 抓包，
-用来观察三种容器在协议细节上的真实差异：压缩阈值、keep-alive 行为、请求头上限、multipart 解析、转发头处理等。
+用来观察三种容器在协议细节上的真实差异：压缩阈值、keep-alive 行为、请求头上限、multipart 解析、转发头处理，
+以及用**差分测试**（同一份随机畸形请求打三个容器，比对状态码）撞出来的那些边角。
 
 > 这是一个**实验床**，不是业务应用。所有代码都写在能跑通的前提下，没有做过生产级加固。
 
@@ -491,6 +492,83 @@ Tomcat 走的是 `Request.parseParameters()` 里的 `POST_TOO_LARGE` 分支：
 
 ---
 
+### 11. 差分测试：同一份畸形请求打三个容器
+
+前面 10 节都是"**先想好一个场景，再去测**" —— 能覆盖的是已经想到的差异。
+差分测试反过来：**先打，再想**。
+
+三件事必须同时成立，这个测试才有意义：
+
+| 前提 | 做法 | 不这么做会怎样 |
+|---|---|---|
+| 同一份字节 | 一个 socket 写出去的字节，三个容器收到的一模一样 | 比的就不是容器，是客户端 |
+| 固定 seed | `java.util.Random` 用固定种子，同一个 seed 必然生成同一批请求 | 发现了问题也没法复现 |
+| 完整记录 | 每条差异带着原始请求字节（base64）落盘 | 只能靠运气复现 |
+
+**请求怎么造**：三族轮流来 —— `multipart`（边界怎么写）、`header`（请求头互相冲突）、
+`request-line`（请求行本身畸形），族内随机挑一种畸形方式、再随机改几个参数。
+**随机的是参数，不是畸形种类** —— 这样发现的新差异能追到具体是哪一种畸形引起的，
+而不是"某个随机请求出了怪事"。
+
+**什么算一条发现**：三个状态码不全相等，或者出现了 5xx / 压根没拿到响应。
+判定只看状态码：响应体三家本来就长得不一样（Tomcat 是 HTML 错误页、
+Jetty 和 undertow 走 Spring 的 JSON 错误页），比响应体只会淹掉真正的差异。
+
+**当前结果**（seed `20241220`，5000 轮 = 15000 个请求，约 26 秒）：
+
+| 签名（tomcat/jetty/undertow） | 什么请求 | 差在哪 |
+|---|---|---|
+| `400/200/400` | 文件内容里藏了一整行分隔符、后面跟着一个像样的 part 头；请求目标带 fragment | jetty 把藏起来的分隔符当成真的第二个 part（内容为空）收下了 |
+| `400/400/200` | 头名带空格 / 头名为空 / 头名带尾随空格 / 头行没有冒号 / `Transfer-Encoding: chunked, chunked` | undertow 宽松解析，都放过去了 |
+| `0/505/400` | URI 为空、或者压根没写协议版本 | tomcat 按 HTTP/0.9 回了一段没有状态行的正文 |
+| `404/400/404` | 请求 `//get` | jetty 的 URI 合规检查更严 |
+| `505/426/400` | 请求行写 `HTTP/2.0` | jetty 回 426 Upgrade Required，另两个各回各的 |
+| `400/400/500` | multipart 的 `boundary` 参数是空的 | undertow 直接 500 |
+| `400/400/404` | 请求 `/%2e%2e/get` | undertow 不做路径合规检查 |
+| `501/400/200` | `Transfer-Encoding` 写了容器不认识的编码 | undertow 直接忽略这个头 |
+| `505/505/400` | 请求行写 `HTTP/1.2` | undertow 用 400 |
+| `200/400/400` | multipart 的 `Content-Length` 对不上 / part 头没冒号 / `multipart/mixed` / `BOUNDARY=` / `Content-Length` 和 `Transfer-Encoding` 冲突 | 只有 tomcat 收下了 |
+| `200/404/500` | `OPTIONS *` | 只有 tomcat 认星号形式 |
+| `400/431/400` | 请求头超过 32KB | jetty 用语义更准的 431 |
+| `200/400/200` | 头值用老式折行 | jetty 不支持折行 |
+| `400/505/400` | 请求行写 `HTTP/x.y` | jetty 回 505 Unknown Version |
+| `200/200/400` | 请求行前面多了一个空行 | undertow 不跳空行 |
+| `505/505/200` | 请求行写 `HTTP/0.9` | undertow 照着 HTTP/0.9 把请求处理了 |
+| `400/414/400` | URI 超过长度上限 | jetty 用语义更准的 414 |
+
+**新差异怎么变成回归保护**：每条发现都必须登记在
+`e2e/src/test/resources/fuzz-known-differences.yaml` 里，没登记的会让 CI 变红；
+登记时还要写清楚**为什么**三家不一样。清单里标的类型（差异 / 异常）也会被交叉核对 ——
+清单写着"差异"、这次跑出来是"异常"，同样让 CI 红，所以清单不会悄悄过期。
+
+登记只是第一步。**每条差异都要再变成一条固定断言**：
+`DifferentialFindingE2ETest` 里有一条能原样复现的固定请求，
+期望值写在 `behavior-matrix.yaml` 里（也就是上面那张行为矩阵表），
+README 那张表跟着一起长。差分测试是**探针**，
+找到的东西由固定断言**接手**，变成常规回归保护。
+
+**报告落在 `e2e/target/fuzz-diffs/`（不进版本库）**：
+`report.md` 是给人看的（每条差异的第一个样例：完整请求 + base64 + 三个容器的反应），
+`observations.tsv` 是给机器看的（每条被标记的观测一行）。
+
+跑法：
+
+```bash
+# 默认：seed 20241220，5000 轮
+mvn -pl e2e verify -Dtest=DifferentialE2ETest
+
+# 换一批请求（seed 变了，清单里的差异可能对不上，这是正常的）
+mvn -pl e2e verify -Dtest=DifferentialE2ETest -Dfuzz.seed=12345 -Dfuzz.rounds=2000
+
+# 临时跳过（比如本地只想跑别的）
+mvn -pl e2e verify -Dtest=DifferentialE2ETest -Dfuzz.skip=true
+```
+
+这个测试**不受 `-De2e.container` 影响**：差分的前提是三个容器同时在场，
+所以 CI 里按容器拆的三个 job 都会各跑一遍完整的差分。
+
+---
+
 ## 手工验证脚本
 
 `scripts/` 下的脚本是实验的原始记录方式，和 `e2e` 模块测的是同一批行为。
@@ -536,6 +614,7 @@ Nginx 侧通过 `host.docker.internal` 访问宿主机上的容器，端口对�
 - multipart 异常场景：超出大小限制（413）、上传传到一半断开（400）
 - `Content-Transfer-Encoding: base64` 与 part 头长度的容器差异（按容器区分断言）
 - **路径穿越防护**（见下）
+- **差分测试**：固定 seed 随机造畸形请求，同一份字节打三个容器，比对状态码
 
 测试类按主题拆开，每个类一个 `@ParameterizedTest`，一个容器只起一次进程：
 
@@ -549,10 +628,14 @@ Nginx 侧通过 `host.docker.internal` 访问宿主机上的容器，端口对�
 | `ShutdownE2ETest` | 优雅停机 |
 | `ClientMatrixE2ETest` | 客户端 × 容器矩阵 |
 | `PropertyProbeE2ETest` | `server.*` 配置属性支持矩阵 |
+| `DifferentialE2ETest` | 差分测试：随机畸形请求打三个容器，找没登记过的差异 |
 
 **结论和断言共用一份数据**：`e2e/src/test/resources/behavior-matrix.yaml` 和
 `e2e/src/test/resources/property-matrix.yaml` 是唯一来源，
 README 里那两张表由它们渲染，断言也从它们取值，改了矩阵忘了同步文档会让 CI 直接红。
+
+差分测试另有一份 `e2e/src/test/resources/fuzz-known-differences.yaml` ——
+差分跑出来的每一条差异都得登记在那儿，没登记的、或者登记的类型和这次对不上的，都让 CI 红。
 
 配置属性矩阵的量法是"带着这条配置起一次容器，再发一个能暴露差异的请求" ——
 一组配置共用一次启动（起一次容器要 3 秒多，一个属性起一次太慢），

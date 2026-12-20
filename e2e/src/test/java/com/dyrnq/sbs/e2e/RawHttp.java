@@ -144,6 +144,102 @@ final class RawHttp {
     }
 
     /**
+     * 发任意原始请求字节，发完立刻关掉写方向，再把响应读完。
+     *
+     * <p>关掉写方向（发一个 FIN）是为了让服务端知道 body 到头了 ——
+     * 声明的 {@code Content-Length} 比实际长度大时，服务端会一直等着，
+     * 差分测试就会卡在这一条上。</p>
+     *
+     * <p>响应读够了就停：响应头读全、而且 {@code Content-Length} 对得上，
+     * 不用等服务端关连接。</p>
+     */
+    static byte[] sendBytesAndCloseWrite(int port, byte[] rawRequest, int socketTimeoutMillis) {
+        try (Socket socket = new Socket("127.0.0.1", port)) {
+            socket.setSoTimeout(socketTimeoutMillis);
+            OutputStream out = socket.getOutputStream();
+            out.write(rawRequest);
+            out.flush();
+            // 只关写方向：服务端读完剩下的 body 时会撞到 EOF
+            socket.shutdownOutput();
+            return readResponse(socket.getInputStream());
+        } catch (IOException e) {
+            return new byte[0];
+        }
+    }
+
+    /**
+     * 读响应，读够了就停。
+     */
+    private static byte[] readResponse(InputStream in) throws IOException {
+        ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+        byte[] chunk = new byte[4096];
+        try {
+            while (true) {
+                int read = in.read(chunk);
+                if (read < 0) {
+                    break;
+                }
+                buffer.write(chunk, 0, read);
+                if (responseComplete(buffer.toByteArray())) {
+                    break;
+                }
+            }
+        } catch (SocketTimeoutException e) {
+            // 服务端保持连接不关：把已经读到的部分返回
+        }
+        return buffer.toByteArray();
+    }
+
+    /**
+     * 响应头读全了、而且 body 长度对得上，就算收完。
+     *
+     * <p>没有 {@code Content-Length}（比如 chunked）就等服务端关连接，
+     * 那说明它打算把连接用完。</p>
+     */
+    private static boolean responseComplete(byte[] data) {
+        int headEnd = findHeadEnd(data);
+        if (headEnd < 0) {
+            return false;
+        }
+        String head = new String(data, 0, headEnd, StandardCharsets.ISO_8859_1);
+        int contentLength = -1;
+        boolean chunked = false;
+        for (String line : head.split("\r\n")) {
+            int colon = line.indexOf(':');
+            if (colon <= 0) {
+                continue;
+            }
+            String name = line.substring(0, colon).trim().toLowerCase(Locale.ROOT);
+            String value = line.substring(colon + 1).trim();
+            if (name.equals("content-length")) {
+                try {
+                    contentLength = Integer.parseInt(value);
+                } catch (NumberFormatException e) {
+                    contentLength = -1;
+                }
+            } else if (name.equals("transfer-encoding") && value.toLowerCase(Locale.ROOT).contains("chunked")) {
+                chunked = true;
+            }
+        }
+        if (chunked || contentLength < 0) {
+            return false;
+        }
+        return data.length >= headEnd + 4 + contentLength;
+    }
+
+    /**
+     * 找响应头的结束位置（{@code \r\n\r\n}），没有则返回 -1。
+     */
+    private static int findHeadEnd(byte[] data) {
+        for (int i = 0; i + 3 < data.length; i++) {
+            if (data[i] == '\r' && data[i + 1] == '\n' && data[i + 2] == '\r' && data[i + 3] == '\n') {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    /**
      * 找响应头的结束位置（{@code \r\n\r\n}），没有则返回 -1。
      */
     private static int indexOfHeadEnd(byte[] data) {

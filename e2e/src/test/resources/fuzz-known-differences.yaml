@@ -1,0 +1,85 @@
+# 差分测试的已知差异清单。
+#
+# 差分测试把同一份畸形请求发给三个容器，比对它们的状态码。
+# 出现下面两种情况之一就算一条"发现"：
+#   差异 —— 三个容器的状态码不全相等
+#   异常 —— 出现了 5xx，或者压根没拿到响应（三家一致也算）
+#
+# 每条发现都必须在这里登记过，没登记过的会让 CI 变红。
+# 登记的时候顺手把结论回填进 behavior-matrix.yaml，让 README 里那张表也跟着更新。
+#
+# signature 是三个容器的状态码，顺序固定 tomcat / jetty / undertow，
+# 0 表示那个容器的响应里没有状态行（tomcat 回 HTTP/0.9 那种老响应时就是这样）。
+#
+# 下面每一条都是实测出来的，不是照着文档抄的。
+# 重新量一遍：mvn -pl e2e verify -Dtest=DifferentialE2ETest
+# 报告落在 e2e/target/fuzz-diffs/。
+
+signatures:
+  - signature: "400/200/400"
+    kind: 差异
+    note: "multipart 的文件内容里藏了一整行分隔符、后面还跟着一个像样的 part 头时，jetty 把它当成真的第二个 part 收下了；请求目标里带 fragment 时 jetty 把 fragment 剥掉了，tomcat 和 undertow 都判定整个请求失败"
+
+  - signature: "400/400/200"
+    kind: 差异
+    note: "头名带空格、头名为空、头名带尾随空格、头行没有冒号、Transfer-Encoding: chunked, chunked：tomcat 和 jetty 判 400，undertow 宽松解析，照样把请求处理了"
+
+  - signature: "0/505/400"
+    kind: 差异
+    note: "请求行里 URI 为空、或者压根没写协议版本：tomcat 按 HTTP/0.9 回了一段没有状态行的正文（这里记成 0），jetty 回 505，undertow 回 400"
+
+  - signature: "404/400/404"
+    kind: 差异
+    note: "请求 //get：jetty 的 URI 合规检查更严，直接 400（Ambiguous URI empty segment），另两个交给 Spring 匹配不上，回 404"
+
+  - signature: "505/426/400"
+    kind: 差异
+    note: "请求行写 HTTP/2.0：tomcat 505，jetty 426 Upgrade Required，undertow 400"
+
+  - signature: "400/400/500"
+    kind: 差异
+    note: "multipart 的 Content-Type 里 boundary 是空的：tomcat 和 jetty 回 400，undertow 回 500"
+
+  - signature: "400/400/404"
+    kind: 差异
+    note: "请求 /%2e%2e/get：tomcat 和 jetty 解出 .. 之后直接拒（400），undertow 不管，交给 Spring 回 404"
+
+  - signature: "501/400/200"
+    kind: 差异
+    note: "Transfer-Encoding 写了个容器不认识的编码（gzip）：tomcat 501 Not Implemented，jetty 400，undertow 直接忽略这个头把请求处理了"
+
+  - signature: "505/505/400"
+    kind: 差异
+    note: "请求行写 HTTP/1.2：tomcat 和 jetty 505，undertow 400"
+
+  - signature: "200/400/400"
+    kind: 差异
+    note: "multipart 的 Content-Length 和实际长度对不上、part 头没有冒号、Content-Type 写法怪，以及同时带 Content-Length 和 Transfer-Encoding：tomcat 收下了，jetty 和 undertow 回 400"
+
+  - signature: "200/404/500"
+    kind: 差异
+    note: "OPTIONS *：tomcat 200，jetty 404，undertow 500"
+
+  - signature: "400/431/400"
+    kind: 差异
+    note: "请求头超过 32KB 上限：jetty 用语义更准的 431，另两个用 400"
+
+  - signature: "200/400/200"
+    kind: 差异
+    note: "头值用老式折行（值后面接一行以空格开头）：jetty 不支持折行，回 400，tomcat 和 undertow 收下了"
+
+  - signature: "400/505/400"
+    kind: 差异
+    note: "请求行的协议版本写成 HTTP/x.y：jetty 505（Unknown Version），tomcat 和 undertow 400"
+
+  - signature: "200/200/400"
+    kind: 差异
+    note: "请求行前面多了一个空行：tomcat 和 jetty 跳过去照常处理，undertow 回 400"
+
+  - signature: "505/505/200"
+    kind: 差异
+    note: "请求行写 HTTP/0.9：tomcat 和 jetty 回 505，undertow 照着 HTTP/0.9 把请求处理了"
+
+  - signature: "400/414/400"
+    kind: 差异
+    note: "URI 超过长度上限：jetty 414 URI Too Long，tomcat 和 undertow 400"
