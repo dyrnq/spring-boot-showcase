@@ -8,6 +8,7 @@
 # metric 的取值：
 #   status  —— HTTP 状态码（整数）
 #   bytes   —— 字节数（整数）
+#   count   —— 个数（整数）
 #   boolean —— 是 / 否
 #   text    —— 文本
 #
@@ -791,3 +792,66 @@ scenarios:
       jetty: 400
       undertow: 400
     note: "只有 tomcat 认 BOUNDARY="
+
+  - id: concurrent-requests
+    title: 32 个并发请求的状态码
+    metric: status
+    expected:
+      tomcat: 200
+      jetty: 200
+      undertow: 200
+    note: 三家一致，响应体也逐字节相同
+
+  - id: keep-alive-request-limit
+    title: 同一连接上连续处理几个请求后被断开
+    metric: text
+    expected:
+      tomcat: "200"
+      jetty: 没断
+      undertow: 没断
+    note: "tomcat 模块的 application.yml 里配了 max-keep-alive-requests: 200；没断 = 探测 300 个都还在用"
+
+  - id: backpressure-queue-full
+    title: 线程池打满、队列上限为 1 时多出来的请求
+    metric: text
+    expected:
+      tomcat: 有请求被掐断
+      jetty: 有请求被掐断
+      undertow: 全部成功
+    note: 被掐断的请求一个字节都收不到（不是 503）；undertow 没有队列上限这个开关
+
+  - id: max-connections-concurrency
+    title: 连接数上限配成 2 时最多同时处理几个请求
+    metric: count
+    expected:
+      tomcat: 2
+      jetty: 2
+      undertow: 3
+    note: tomcat / jetty 限住了，超出的连接排队等；undertow 没有这个开关
+
+  - id: max-connections-with-idle-connection
+    title: 留一条空闲的 keep-alive 连接时最多同时处理几个请求
+    metric: count
+    expected:
+      tomcat: 1
+      jetty: 1
+      undertow: 2
+    note: 空闲连接也占名额；undertow 没有连接数上限
+
+  - id: half-request-other-status
+    title: 有一个请求头只发了一半时，其它请求的状态码
+    metric: status
+    expected:
+      tomcat: 200
+      jetty: 200
+      undertow: 200
+    note: 三家一致，半截请求头不占别人的名额
+
+  - id: graceful-shutdown-many-inflight
+    title: 优雅停机时 20 条在途请求的状态码
+    metric: status
+    expected:
+      tomcat: 200
+      jetty: 200
+      undertow: 200
+    note: 三家一致，都会等在途请求跑完

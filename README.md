@@ -194,6 +194,13 @@ java -jar undertow/target/undertow-0.0.1-SNAPSHOT.jar
 | part 头里有一行没有冒号时的状态码 | 200 | 400 | 400 | 只有 tomcat 忽略那一行 |
 | multipart 的子类型写成 multipart/mixed 时的状态码 | 200 | 400 | 400 | 只有 tomcat 收 mixed |
 | multipart 的 boundary 参数名大写时的状态码 | 200 | 400 | 400 | 只有 tomcat 认 BOUNDARY= |
+| 32 个并发请求的状态码 | 200 | 200 | 200 | 三家一致，响应体也逐字节相同 |
+| 同一连接上连续处理几个请求后被断开 | 200 | 没断 | 没断 | tomcat 模块的 application.yml 里配了 max-keep-alive-requests: 200；没断 = 探测 300 个都还在用 |
+| 线程池打满、队列上限为 1 时多出来的请求 | 有请求被掐断 | 有请求被掐断 | 全部成功 | 被掐断的请求一个字节都收不到（不是 503）；undertow 没有队列上限这个开关 |
+| 连接数上限配成 2 时最多同时处理几个请求 | 2 | 2 | 3 | tomcat / jetty 限住了，超出的连接排队等；undertow 没有这个开关 |
+| 留一条空闲的 keep-alive 连接时最多同时处理几个请求 | 1 | 1 | 2 | 空闲连接也占名额；undertow 没有连接数上限 |
+| 有一个请求头只发了一半时，其它请求的状态码 | 200 | 200 | 200 | 三家一致，半截请求头不占别人的名额 |
+| 优雅停机时 20 条在途请求的状态码 | 200 | 200 | 200 | 三家一致，都会等在途请求跑完 |
 <!-- matrix:end -->
 
 下面几节展开讲这些差异的成因。
@@ -600,6 +607,103 @@ mvn -pl e2e verify -Dtest=DifferentialE2ETest -Dfuzz.skip=true
 
 ---
 
+### 12. 并发与背压
+
+并发是这批测量面里**最容易在 CI 上变成随机红**的一块 —— 机器快一点慢一点，
+同一个场景的结果就可能不一样。所以这块的做法是：**先把"怎么算通过"定死，再写断言**。
+
+#### 怎么算通过
+
+| 规矩 | 为什么 |
+|---|---|
+| 只断言显式配出来的上限 | 三个容器的默认值本来就不一样，测默认值等于测实现细节。能用配置表达的，都用启动参数配好再测 |
+| 不断言毫秒数 | 只断言"每个请求拿到了什么结果"。所有等待都有上限，超时算失败，不重试 |
+| 同步靠事件，不靠 sleep | 并发靠客户端的栅栏对齐；"请求已经进到控制器"靠容器日志里的一行；"连接被关掉了"靠读到 EOF |
+| 不断言处理顺序 | 只统计每个请求的结果，不比谁先谁后 |
+| 拒绝了几个不写死 | 队列满时到底拒了几个取决于机器快慢，只断言"至少拒了一个，而且被拒的连接一个字节都没收到" |
+
+落到具体断言上：
+
+| 场景 | 断言的是什么 | 为什么这么判 |
+|---|---|---|
+| 32 个并发请求 | 状态码都是 200，响应体逐字节相同 | 并发下串了数据就是 bug |
+| 同一条连接上连续发请求 | 数这条连接上一共被服务端处理了几个请求 | 数个数，不看时间 |
+| 线程池打满、队列上限 1 | 至少有一个请求一个字节都没收到 | 被拒了几个与机器快慢有关，不写死 |
+| 连接数上限 2 | 数容器日志里的时间戳，最多同时进到控制器几个 | 不赌"第 3 个请求等了多久" |
+| 半个请求头挂着 | 其它 8 个请求都是 200 | 有上限的等待，不比毫秒 |
+| 优雅停机时 20 条在途 | 20 条都是 200，进程 30 秒内退出 | 先等日志里出现 20 行，再发 SIGTERM |
+
+**"同时进到控制器几个"是怎么数的**：容器每处理一个慢请求都会打一行日志
+（`slow probe: sleeping 3000ms`），行首是 ISO-8601 时间戳。
+把这串时间戳按窗口扫一遍，取窗口内最多的条数 —— 就是同时进到控制器的最大并发数。
+这样量出来的**不是**"第 3 个请求等了 3 秒"，而是一个纯计数，机器快慢都不影响结论。
+
+#### 实测结果
+
+**1. 同一条连接上，Tomcat 处理满 200 个请求就主动断开。**
+`server.tomcat.max-keep-alive-requests`（Boot 默认 100，本仓库的 tomcat 模块在
+`tomcat/src/main/resources/application.yml` 里配成了 **200**）：
+第 200 个响应带上 `Connection: close`，服务端跟着把连接关掉，
+客户端再发第 201 个请求就一个字节都收不到（EOF）。
+Jetty 和 Undertow 没有对应的开关，同一条连接上连发 300 个请求都还活着。
+
+> 这里量的是**本仓库的配置**，不是 Boot 的默认值 —— 三个容器模块各自带了一份
+> `application.yml`，这张表里的"默认值"一律指"仓库里那份配置"。
+
+**2. 队列满了以后，Tomcat 和 Jetty 都是掐连接，不是回 503。**
+把线程池配成 8 个线程、队列上限配成 1，再打 12 个并发的慢请求：
+
+| | tomcat | jetty | undertow |
+|---|---|---|---|
+| 多出来的请求 | 连接被掐断 | 连接被掐断 | 排队等着，全部成功 |
+| 客户端看到什么 | EOF，一个字节都没有 | EOF，一个字节都没有 | 200 |
+
+Tomcat 那边是执行器队列满了抛 `RejectedExecutionException: Queue capacity is full`，
+连接直接被关掉；Jetty 是 `QueuedThreadPool` 拒绝执行，同样把连接掐了。
+**两家都没有 503、429 这种"体面"的拒绝方式** —— 客户端只能看到"连接断了"。
+Undertow 在 Boot 里压根没有队列上限这个开关
+（`server.undertow.threads.worker` 只能定线程数），队列是无界的，多出来的请求只会排队。
+
+Jetty 的属性名有个坑：队列上限是 `server.jetty.threads.max-queue-capacity`，
+少写一层 `threads.` 的话配了没人读，队列还是无界的 —— 这个坑是测试先红了才发现的。
+
+**3. 连接数上限：Tomcat 和 Jetty 限得住，Undertow 限不住。**
+`server.tomcat.max-connections=2` / `server.jetty.max-connections=2` 之后，
+超出来的连接不会立刻被服务，而是排队等前面腾出位置：
+
+| | tomcat | jetty | undertow |
+|---|---|---|---|
+| 连接数上限配成 2 时，最多同时处理几个请求 | 2 | 2 | 3（压根没上限） |
+| 留一条空闲的 keep-alive 连接时 | 1 | 1 | 2 |
+
+Tomcat 的机制在 acceptor 上：**accept 之前先占一个连接名额**
+（`AbstractEndpoint.countUpOrAwaitConnection()` → `LimitLatch`），名额满了 acceptor 就停在那儿等，
+所以超出来的连接是"排在门口"而不是"连上再排队"。
+Jetty 走的是 `NetworkConnectionLimit`：名额满了就调 `AbstractConnector.setAccepting(false)`，
+连接器直接停止 accept，有连接断了再放行。
+
+**"空闲的 keep-alive 连接也占名额"这条是踩出来的坑。**
+e2e 夹具原来用 HttpClient 做就绪探测，探测完连接留在连接池里，
+Tomcat 就凭空少一个名额，测出来的并发数从 2 掉到 1 ——
+第一次跑这个场景时，差点把它当成"Tomcat 的连接上限只算 1"。
+夹具改成裸 socket + `Connection: close`（探完就关）之后才测得准，
+这条本身也变成了一条断言（多测一个"留着空闲连接"的场景）。
+
+**4. 半个请求头挂着，不影响别人。**
+一个连接只发了请求头的一半就停在那儿，另外 8 个请求照样都是 200 —— 三家一致。
+半截请求头只占着它自己那条连接。
+
+**5. 优雅停机时，20 条在途请求三家都等得起。**
+`server.shutdown=graceful`（默认）时，20 条并发的慢请求全部拿到 200，进程再退出。
+这条比 `ShutdownE2ETest` 里单条在途请求的用例压得更实：一家要是只等一条，
+剩下 19 条就会当场失败。
+
+**顺带一个没进断言表的观察**：Jetty 12 的线程池要分一部分线程给连接器
+（acceptor / selector），所以 `threads.max=8` 实际处理请求的线程更少（这台机器上实测 5 个）。
+具体分几个跟机器的核数有关，会飘，所以这一条只写在这儿，**没有进矩阵**。
+
+---
+
 ## 手工验证脚本
 
 `scripts/` 下的脚本是实验的原始记录方式，和 `e2e` 模块测的是同一批行为。
@@ -636,6 +740,7 @@ Nginx 侧通过 `host.docker.internal` 访问宿主机上的容器，端口对�
 - multipart 边界：boundary 引号、内容含分隔符、空 part、part 顺序、`filename*=`、
   重复 `Content-Disposition`、缺 `Content-Type`、`Content-Encoding: gzip`
 - 优雅停机与立即停机对在途请求的影响
+- 并发与背压：并发请求、keep-alive 请求数上限、队列打满、连接数上限、半个请求头挂着
 - 客户端 × 容器矩阵（HttpClient 5 与 OkHttp）
 - `server.*` 配置属性支持矩阵（生效 / 无效 / 起不来）
 - `@ModelAttribute` / `@RequestBody` 绑定与中文编码
@@ -657,6 +762,7 @@ Nginx 侧通过 `host.docker.internal` 访问宿主机上的容器，端口对�
 | `ProtocolE2ETest` | 原始协议与 h2c 协商 |
 | `MultipartEdgeCaseE2ETest` | multipart 边界场景 |
 | `ShutdownE2ETest` | 优雅停机 |
+| `ConcurrencyE2ETest` | 并发与背压 |
 | `ClientMatrixE2ETest` | 客户端 × 容器矩阵 |
 | `PropertyProbeE2ETest` | `server.*` 配置属性支持矩阵 |
 | `DifferentialE2ETest` | 差分测试：随机畸形请求打三个容器，找没登记过的差异 |

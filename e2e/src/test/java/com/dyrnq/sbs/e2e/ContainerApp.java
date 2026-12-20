@@ -1,6 +1,7 @@
 package com.dyrnq.sbs.e2e;
 
 import java.io.IOException;
+import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
@@ -169,19 +170,37 @@ final class ContainerApp implements AutoCloseable {
             if (!process.isAlive()) {
                 throw new IllegalStateException("容器进程已退出: " + module + "\n" + readLog());
             }
-            try {
-                client.send(
-                        HttpRequest.newBuilder(uri("/get")).timeout(Duration.ofSeconds(3)).GET().build(),
-                        HttpResponse.BodyHandlers.ofString());
+            if (responds()) {
                 // 只要容器回了响应就算就绪，不看状态码：
                 // 配了 server.servlet.context-path 之后 /get 永远是 404。
                 return;
-            } catch (IOException e) {
-                // 端口还没监听，继续等
             }
             Thread.sleep(200);
         }
         throw new IllegalStateException("等待容器启动超时: " + module + "\n" + readLog());
+    }
+
+    /**
+     * 探一下容器是不是已经能回话了。
+     *
+     * <p>这里刻意用裸 socket，而不是 {@link HttpClient}：HttpClient 会把连接留在连接池里
+     * （keep-alive），而 Tomcat 的 {@code max-connections} 把空闲的 keep-alive 连接也算一个名额 ——
+     * 夹具自己留一条连接，后面的并发测量就凭空少一个名额。
+     * 请求头里带 {@code Connection: close}，服务端回完就关，夹具不留痕迹。</p>
+     */
+    private boolean responds() {
+        try (Socket socket = new Socket()) {
+            socket.connect(new InetSocketAddress("127.0.0.1", port), 1_000);
+            socket.setSoTimeout(3_000);
+            OutputStream out = socket.getOutputStream();
+            out.write(("GET /get HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+                    .getBytes(StandardCharsets.UTF_8));
+            out.flush();
+            return socket.getInputStream().read() >= 0;
+        } catch (IOException e) {
+            // 端口还没监听，继续等
+            return false;
+        }
     }
 
     HttpResponse<String> get(String path, String... headers) throws Exception {

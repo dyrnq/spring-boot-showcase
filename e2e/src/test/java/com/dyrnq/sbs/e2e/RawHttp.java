@@ -168,6 +168,41 @@ final class RawHttp {
     }
 
     /**
+     * 从一个已经连上的 socket 上读一个完整的响应。
+     *
+     * <p>响应头读全、而且 {@code Content-Length} 对得上就算收完。</p>
+     *
+     * @return 原始响应文本；服务端把连接关掉、一个字节都没吐出来时返回 {@code null} ——
+     *         这是"容器主动掐断连接"的信号，要和"响应读完了"分得开
+     * @throws SocketTimeoutException 服务端既没回应也没关连接
+     */
+    static String readResponse(Socket socket) throws IOException {
+        ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+        byte[] chunk = new byte[4096];
+        while (true) {
+            int read = socket.getInputStream().read(chunk);
+            if (read < 0) {
+                // 服务端把连接关了
+                return buffer.size() == 0 ? null : buffer.toString(StandardCharsets.UTF_8);
+            }
+            buffer.write(chunk, 0, read);
+            if (responseComplete(buffer.toByteArray()) || chunkedComplete(buffer.toByteArray())) {
+                break;
+            }
+        }
+        return buffer.toString(StandardCharsets.UTF_8);
+    }
+
+    /**
+     * chunked 响应读到结尾标记（{@code 0\r\n\r\n}）就算完了。
+     */
+    private static boolean chunkedComplete(byte[] data) {
+        int length = data.length;
+        return length >= 5 && data[length - 5] == '0' && data[length - 4] == '\r'
+                && data[length - 3] == '\n' && data[length - 2] == '\r' && data[length - 1] == '\n';
+    }
+
+    /**
      * 读响应，读够了就停。
      */
     private static byte[] readResponse(InputStream in) throws IOException {

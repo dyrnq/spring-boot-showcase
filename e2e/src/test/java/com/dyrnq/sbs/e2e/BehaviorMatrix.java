@@ -33,7 +33,7 @@ final class BehaviorMatrix {
      *
      * @param id       场景标识，代码里用它取期望值
      * @param title    README 表格里显示的场景描述
-     * @param metric   期望值的类型：{@code status} / {@code bytes} / {@code boolean} / {@code text}
+     * @param metric   期望值的类型：{@code status} / {@code bytes} / {@code count} / {@code boolean} / {@code text}
      * @param expected 各容器实测出来的期望值
      * @param note     补充说明，会显示在表格最后一列
      */
@@ -53,6 +53,17 @@ final class BehaviorMatrix {
 
         boolean expectedBoolean(String module) {
             return (Boolean) expectedFor(module);
+        }
+
+        /**
+         * 期望的个数（比如"最多同时处理几个请求"）。
+         */
+        int expectedCount(String module) {
+            Object value = expectedFor(module);
+            if (value instanceof Number number) {
+                return number.intValue();
+            }
+            return Integer.parseInt(String.valueOf(value).trim());
         }
 
         String expectedText(String module) {
