@@ -112,6 +112,21 @@ final class FuzzReport {
         }
         sb.append('\n');
 
+        // 清单里登记了、这次一次都没出现的差异 —— 值得看一眼，多半是容器的行为变了
+        List<String> missing = known.all().stream()
+                .map(FuzzKnownDifferences.Known::signature)
+                .filter(signature -> summaries.stream()
+                        .noneMatch(summary -> summary.signature().equals(signature)))
+                .toList();
+        if (!missing.isEmpty()) {
+            sb.append("## 清单里登记了、这次没出现\n\n");
+            sb.append("这些差异这次一次都没撞上。换了 seed 或轮数时是正常的，用默认 seed 时说明容器行为变了。\n\n");
+            for (String signature : missing) {
+                sb.append("- `").append(signature).append("`：").append(known.get(signature).note()).append('\n');
+            }
+            sb.append('\n');
+        }
+
         sb.append("## 明细\n\n");
         for (Summary summary : summaries) {
             FuzzKnownDifferences.Known entry = known.get(summary.signature());

@@ -87,6 +87,21 @@ class DifferentialE2ETest {
         if (!unknown.isEmpty()) {
             fail(describeUnknown(unknown, report));
         }
+
+        // 反过来也要对得上：清单里登记的差异，这次一次都没出现
+        // 用默认 seed 时请求是固定的，所以"没出现"只可能是容器的行为变了
+        if (seed == FuzzGenerator.DEFAULT_SEED) {
+            List<String> missing = known.all().stream()
+                    .map(FuzzKnownDifferences.Known::signature)
+                    .filter(signature -> summaries.stream()
+                            .noneMatch(summary -> summary.signature().equals(signature)))
+                    .toList();
+            if (!missing.isEmpty()) {
+                fail("已知差异清单里的 " + String.join("、", missing) + " 这次一次都没出现。\n"
+                        + "要么是容器的行为变了（那就把这几条从清单里去掉），\n"
+                        + "要么是 seed 或者轮数被改过（那就用默认的 seed 和轮数再跑一遍）。");
+            }
+        }
     }
 
     /**
