@@ -190,6 +190,35 @@ final class RawHttp {
     }
 
     /**
+     * 连上之后什么都不发，等连接被掐断。
+     *
+     * <p>用来测容器的连接超时：连接空着不吭声，容器要么在超时后关掉它，要么一直等着。
+     * 三个容器的超时开关都是"连接空多久就关掉"这个语义 ——
+     * 其中 undertow 的 {@code no-request-timeout} 只管空闲连接，
+     * 发了一半请求头它反而不掐。</p>
+     *
+     * @return 从连上到连接被关掉的毫秒数；连接一直没被关掉（读超时）返回 -1
+     */
+    static long connectAndAwaitClose(int port, int socketTimeoutMillis) {
+        long start = System.nanoTime();
+        try (Socket socket = new Socket("127.0.0.1", port)) {
+            socket.setSoTimeout(socketTimeoutMillis);
+            int read = socket.getInputStream().read(new byte[1024]);
+            if (read < 0) {
+                // 连接被对端关掉了
+                return (System.nanoTime() - start) / 1_000_000;
+            }
+            // 服务端直接回了响应，说明没有掐断
+            return -1;
+        } catch (SocketTimeoutException e) {
+            return -1;
+        } catch (IOException e) {
+            // 写的时候对端已经关了连接
+            return (System.nanoTime() - start) / 1_000_000;
+        }
+    }
+
+    /**
      * 从原始响应里取状态码；连接被直接关掉（没有响应）时返回 0。
      */
     static int status(String rawResponse) {

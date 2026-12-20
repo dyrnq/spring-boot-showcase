@@ -1,7 +1,9 @@
 package com.dyrnq.sbs.e2e;
 
 import java.io.IOException;
+import java.net.InetSocketAddress;
 import java.net.ServerSocket;
+import java.net.Socket;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -101,6 +103,66 @@ final class ContainerApp implements AutoCloseable {
         return app;
     }
 
+    /**
+     * 启动容器并期待它启动失败，用来验证"这条配置配错了，容器根本起不来"。
+     *
+     * <p>进程自己退出就说明启动失败了；端口开始监听说明它其实起来了
+     * （配置没有想象中那么致命），这时候返回 {@code null}。</p>
+     *
+     * @return 容器日志全文；容器正常启动时返回 {@code null}
+     */
+    static String launchAndCaptureStartupFailure(String module, String... extraArgs) throws Exception {
+        Path jar = locateJar(module);
+        Path workDir = Files.createTempDirectory("sbs-e2e-" + module + "-");
+        Path logFile = Files.createTempFile("sbs-e2e-" + module + "-", ".log");
+        logFile.toFile().deleteOnExit();
+        int port = freePort();
+
+        String java = Paths.get(System.getProperty("java.home"), "bin", "java").toString();
+        List<String> command = new ArrayList<>(List.of(java, "-jar", jar.toAbsolutePath().toString(),
+                "--server.port=" + port,
+                "--server.address=127.0.0.1"));
+        command.addAll(List.of(extraArgs));
+        ProcessBuilder builder = new ProcessBuilder(command);
+        builder.directory(workDir.toFile());
+        builder.redirectErrorStream(true);
+        builder.redirectOutput(logFile.toFile());
+
+        Process process = builder.start();
+        lastLogFile = logFile.toAbsolutePath().toString();
+        lastModule = module;
+        try {
+            long deadline = System.nanoTime() + READY_TIMEOUT.toNanos();
+            while (System.nanoTime() < deadline) {
+                if (!process.isAlive()) {
+                    return readLog(logFile);
+                }
+                if (isListening(port)) {
+                    // 起来了 = 没有按预期失败
+                    return null;
+                }
+                Thread.sleep(200);
+            }
+            return null;
+        } finally {
+            process.destroyForcibly();
+            process.waitFor(15, TimeUnit.SECONDS);
+            deleteRecursively(workDir);
+        }
+    }
+
+    /**
+     * 端口有没有开始监听。
+     */
+    private static boolean isListening(int port) {
+        try (Socket socket = new Socket()) {
+            socket.connect(new InetSocketAddress("127.0.0.1", port), 500);
+            return true;
+        } catch (IOException e) {
+            return false;
+        }
+    }
+
     private void awaitReady() throws Exception {
         long deadline = System.nanoTime() + READY_TIMEOUT.toNanos();
         while (System.nanoTime() < deadline) {
@@ -108,12 +170,12 @@ final class ContainerApp implements AutoCloseable {
                 throw new IllegalStateException("容器进程已退出: " + module + "\n" + readLog());
             }
             try {
-                HttpResponse<String> response = client.send(
+                client.send(
                         HttpRequest.newBuilder(uri("/get")).timeout(Duration.ofSeconds(3)).GET().build(),
                         HttpResponse.BodyHandlers.ofString());
-                if (response.statusCode() == 200) {
-                    return;
-                }
+                // 只要容器回了响应就算就绪，不看状态码：
+                // 配了 server.servlet.context-path 之后 /get 永远是 404。
+                return;
             } catch (IOException e) {
                 // 端口还没监听，继续等
             }
@@ -217,8 +279,15 @@ final class ContainerApp implements AutoCloseable {
     }
 
     private String readLog() {
+        return readLog(logFile);
+    }
+
+    /**
+     * 读日志文件的内容。
+     */
+    private static String readLog(Path file) {
         try {
-            return Files.isRegularFile(logFile) ? Files.readString(logFile, StandardCharsets.UTF_8) : "(没有日志)";
+            return Files.isRegularFile(file) ? Files.readString(file, StandardCharsets.UTF_8) : "(没有日志)";
         } catch (IOException e) {
             return "(读取日志失败: " + e.getMessage() + ")";
         }

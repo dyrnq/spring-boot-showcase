@@ -85,6 +85,7 @@ java -jar undertow/target/undertow-0.0.1-SNAPSHOT.jar
 | `/probe/binary/{size}` | GET | `@PathVariable int` | 返回 size 字节 `application/octet-stream`，同上 |
 | `/probe/etag/{size}` | GET | `@PathVariable int` | 带 `ETag` / `Last-Modified`，探测**条件请求 304** |
 | `/probe/slow?ms=N` | GET | `@RequestParam int` | 睡 N 毫秒再返回，用来制造**优雅停机**的在途请求 |
+| `/probe/boom` | GET | — | 故意抛异常，探测**错误响应体**里带不带 message 和堆栈 |
 
 响应体统一为 `ResponseDTO<T>`：
 
@@ -388,6 +389,108 @@ MultipartResponse postMultipart(URI uri, String fileField, Path file, Map<String
 
 ---
 
+### 10. 配置属性支持矩阵
+
+`server.*` 里的配置，**元数据里有 ≠ 真的能用**。这张表由
+`e2e/src/test/resources/property-matrix.yaml` 生成，**代码里的断言也从同一份文件取值**。
+
+结论只有三种：
+
+| 结论 | 意思 |
+|---|---|
+| 生效 | 配了以后可观测的行为确实变了 |
+| 无效 | 容器正常起来了，但这条配置没有改变任何行为 |
+| 起不来 | 容器直接启动失败 |
+
+<!-- properties:begin -->
+| 配置属性 | 作用范围 | tomcat | jetty | undertow | 验证方式 |
+|---|---|---|---|---|---|
+| `server.server-header` | 通用 | 生效 | 生效 | 生效 | 看响应里的 Server 头 |
+| `server.error.include-message` | 通用 | 生效 | 生效 | 生效 | 500 响应体里带不带异常消息 |
+| `server.error.include-stacktrace` | 通用 | 生效 | 生效 | 生效 | 500 响应体里带不带堆栈 |
+| `server.error.whitelabel.enabled` | 通用 | 生效 | 生效 | 生效 | 404 是 Boot 的白页还是容器自己的错误页 |
+| `server.compression.enabled` | 通用 | 生效 | 生效 | 生效 | 带上 Accept-Encoding: gzip 之后响应有没有被压 |
+| `server.servlet.context-path` | 通用 | 生效 | 生效 | 生效 | 所有路径挪到 /sbs 下面 |
+| `server.max-http-request-header-size` | 通用 | 生效 | 生效 | 生效 | 发一个 4KB 的请求头，看还在不在 |
+| `server.tomcat.max-http-form-post-size` | 仅 tomcat | 生效 | 无效 | 无效 | 发一个 64KB 的表单，看参数还在不在 |
+| `server.jetty.max-http-form-post-size` | 仅 jetty | 无效 | 生效 | 无效 | 发一个 64KB 的表单，看参数还在不在 |
+| `server.undertow.max-http-post-size` | 仅 undertow | 无效 | 无效 | 生效 | 发一个 64KB 的表单，看参数还在不在 |
+| `server.max-http-post-size` | 通用（Boot 3.4 已废弃） | 无效 | 无效 | 无效 | 属性已被删掉，配了也没人读 |
+| `server.tomcat.max-http-post-size` | 仅 tomcat（Boot 3.4 已废弃） | 无效 | 无效 | 无效 | 属性已被删掉，配了也没人读 |
+| `server.jetty.max-http-post-size` | 仅 jetty（Boot 3.4 已废弃） | 无效 | 无效 | 无效 | 属性已被删掉，配了也没人读 |
+| `server.tomcat.max-part-header-size` | 仅 tomcat | 生效 | 无效 | 无效 | part 头上限，超了就拒 |
+| `server.tomcat.max-part-count` | 仅 tomcat | 生效 | 无效 | 无效 | part 个数上限，超了就拒 |
+| `server.jetty.max-form-keys` | 仅 jetty | 无效 | 生效 | 无效 | 表单参数个数上限，超了就拒 |
+| `server.undertow.max-parameters` | 仅 undertow | 无效 | 无效 | 生效 | 表单参数个数上限，超了就拒 |
+| `server.tomcat.connection-timeout` | 仅 tomcat | 生效 | 无效 | 无效 | 空连接多久被掐断 |
+| `server.jetty.connection-idle-timeout` | 仅 jetty | 无效 | 生效 | 无效 | 空连接多久被掐断 |
+| `server.undertow.no-request-timeout` | 仅 undertow | 无效 | 无效 | 生效 | 空连接多久被掐断 |
+| `server.connection-timeout` | 通用（Boot 3.4 已废弃） | 无效 | 无效 | 无效 | 属性已被删掉，配了也没人读 |
+| `server.max-http-header-size` | 通用（Boot 3.4 已废弃） | 无效 | 无效 | 无效 | 属性已被删掉，配了也没人读 |
+| `server.servlet.context-path（值不合法）` | 通用 | 起不来 | 起不来 | 起不来 | 少了开头的斜杠，容器直接启动失败 |
+<!-- properties:end -->
+
+每条属性都是"带着这条配置起一次容器，再发一个能暴露差异的请求"量出来的，
+表里没有一行是照着文档抄的。几条值得记的：
+
+**1. Boot 3.4 删掉的属性，配了既不报错也没用。**
+`server.max-http-post-size`、`server.tomcat.max-http-post-size`、`server.jetty.max-http-post-size`、
+`server.max-http-header-size`、`server.connection-timeout` 在 `spring-configuration-metadata.json` 里
+还留着，但都标了 `deprecation.level: error`；实际上 `ServerProperties` 里已经没有对应的字段了，
+Boot 直接不读它们 —— 容器照常启动，行为一点没变。
+
+> 也就是说 `deprecation.level: error` **不会**让应用起不来。
+> 想发现配错了，只能靠 `spring-boot-properties-migrator` 或者自己盯启动日志。
+
+**2. 同一条"限制表单大小"的配置，三个容器的表现完全不同。**
+分别配上 `server.tomcat.max-http-form-post-size` / `server.jetty.max-http-form-post-size` /
+`server.undertow.max-http-post-size`，都设成 1KB，然后发一个 64KB 的表单：
+
+| | tomcat | jetty | undertow |
+|---|---|---|---|
+| 状态码 | 200 | 400 | 400 |
+| 表单参数 | 被静默丢掉（`name` 变成 null） | 请求被拒 | 请求被拒（空响应体） |
+
+Tomcat 走的是 `Request.parseParameters()` 里的 `POST_TOO_LARGE` 分支：
+它只是**不再解析参数**，请求本身照样走完 —— 状态码还是 200，只是参数全成了 null。
+应用层如果不做校验，很容易把这种"参数没了"的请求当成正常请求处理。
+
+**3. `server.error.whitelabel.enabled=false` 换掉的是错误页，三个容器换法还不一样。**
+
+| | 状态码 | 响应体 |
+|---|---|---|
+| tomcat | 404 | Tomcat 自己的错误页（`HTTP Status 404 – Not Found`） |
+| jetty | 404 | Jetty 自己的错误页 |
+| undertow | **500** | **空响应体** |
+
+三家都不再返回 Boot 的白页（`<h1>Whitelabel Error Page</h1>`）。
+注意 undertow 这里连状态码都变了 —— 白页关掉之后它给的是 500 而不是 404，
+响应体还是空的，容器日志里也找不到任何异常。
+
+**4. `server.server-header` 三家都照改** —— 不只是 tomcat。
+
+**5. 三个超时开关的语义不一样，探针必须挑对。**
+
+| 属性 | 掐的是哪种连接 |
+|---|---|
+| `server.tomcat.connection-timeout` | 空连接和半截请求头都掐 |
+| `server.jetty.connection-idle-timeout` | 空连接和半截请求头都掐 |
+| `server.undertow.no-request-timeout` | **只掐空连接**，发了一半请求头它不掐 |
+
+所以这张矩阵里的探针是"连上之后什么都不发"，而不是"发一半请求头"。
+
+**6. 配错了值，三家都是 Boot 自己抛的异常，容器根本没起来。**
+`server.servlet.context-path=sbs`（少了开头的斜杠）→ 三个容器都报
+`ContextPath must start with '/' and not end with '/'`，报错的地方是 Boot，不是容器。
+
+**7. 转发头那几条属性在这个实验里测不出来。**
+`server.forward-headers-strategy` / `server.use-forward-headers` 走的是容器原生的转发头处理，
+但 `common` 模块注册了 `ForwardedHeaderFilter`（对 `/*` 生效，无条件信任 `X-Forwarded-*`），
+它先把 scheme / host / remoteAddr 改掉了，容器的原生实现根本轮不到上场。
+要测容器的原生行为，得另建一个不带这个 filter 的"裸容器"对照组。
+
+---
+
 ## 手工验证脚本
 
 `scripts/` 下的脚本是实验的原始记录方式，和 `e2e` 模块测的是同一批行为。
@@ -425,6 +528,7 @@ Nginx 侧通过 `host.docker.internal` 访问宿主机上的容器，端口对�
   重复 `Content-Disposition`、缺 `Content-Type`、`Content-Encoding: gzip`
 - 优雅停机与立即停机对在途请求的影响
 - 客户端 × 容器矩阵（HttpClient 5 与 OkHttp）
+- `server.*` 配置属性支持矩阵（生效 / 无效 / 起不来）
 - `@ModelAttribute` / `@RequestBody` 绑定与中文编码
 - 转发头处理（`X-Remote-Addr` / `X-Scheme`）
 - 文件上传、列表、下载、删除全链路
@@ -444,9 +548,15 @@ Nginx 侧通过 `host.docker.internal` 访问宿主机上的容器，端口对�
 | `MultipartEdgeCaseE2ETest` | multipart 边界场景 |
 | `ShutdownE2ETest` | 优雅停机 |
 | `ClientMatrixE2ETest` | 客户端 × 容器矩阵 |
+| `PropertyProbeE2ETest` | `server.*` 配置属性支持矩阵 |
 
-**结论和断言共用一份数据**：`e2e/src/test/resources/behavior-matrix.yaml` 是唯一来源，
-README 里那张表由它渲染，断言也从它取值，改了矩阵忘了同步文档会让 CI 直接红。
+**结论和断言共用一份数据**：`e2e/src/test/resources/behavior-matrix.yaml` 和
+`e2e/src/test/resources/property-matrix.yaml` 是唯一来源，
+README 里那两张表由它们渲染，断言也从它们取值，改了矩阵忘了同步文档会让 CI 直接红。
+
+配置属性矩阵的量法是"带着这条配置起一次容器，再发一个能暴露差异的请求" ——
+一组配置共用一次启动（起一次容器要 3 秒多，一个属性起一次太慢），
+所以同组属性之间不能互相干扰。表里每个"生效 / 无效 / 起不来"都是实测出来的。
 
 CI 配置在 `.github/workflows/e2e.yml`：按容器拆成三个 matrix job 跑，另有一个 JDK 17 / 21 / 25 的构建矩阵。
 

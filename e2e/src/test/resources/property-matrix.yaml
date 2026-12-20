@@ -1,0 +1,342 @@
+# 配置属性支持矩阵：README 里那张表和 e2e 断言共用这一份数据。
+#
+# 量的是"这条 server.* 配置在三个容器上到底有没有用"。
+# 元数据里有这条属性，不代表它在目标容器上真的会被读到：
+#   - 有的属性只对某一个容器有意义，配到别的容器上完全没人读；
+#   - 有的属性在 Boot 3.4 里已经被删掉（metadata 里还留着，标着 deprecation.level=error），
+#     配上去容器照常启动，但没有任何效果；
+#   - 有的属性配错了值会让容器直接起不来。
+#
+# 结论只有三种：
+#   生效 —— 配了以后可观测的行为确实变了
+#   无效 —— 容器正常起来了，但这条配置没有改变任何行为
+#   起不来 —— 容器直接启动失败
+#
+# expected 里的值一律是**实测**出来的，不是"教科书预期"。
+#
+# groups 里的每一组对应一次容器启动，所以同组的属性之间不能互相干扰，
+# 否则分不清是哪一条配置起了作用。
+#
+# 重新测量：mvn -pl e2e test -Dtest=PropertyProbeE2ETest -Dproperty.matrix.record=true
+# 结果写在 e2e/target/property-outcomes-<容器>.tsv。
+
+groups:
+  - id: g-server-header
+    args:
+      - --server.server-header=SbsProbe
+
+  - id: g-error-message
+    args:
+      - --server.error.include-message=always
+
+  - id: g-error-stacktrace
+    args:
+      - --server.error.include-stacktrace=always
+
+  - id: g-whitelabel
+    args:
+      - --server.error.whitelabel.enabled=false
+
+  - id: g-compression
+    args:
+      - --server.compression.enabled=true
+      - --server.compression.min-response-size=1024
+
+  - id: g-context-path
+    args:
+      - --server.servlet.context-path=/sbs
+
+  - id: g-header-size
+    args:
+      - --server.max-http-request-header-size=1024
+
+  - id: g-tomcat-form-post
+    args:
+      - --server.tomcat.max-http-form-post-size=1024
+
+  - id: g-jetty-form-post
+    args:
+      - --server.jetty.max-http-form-post-size=1024
+
+  - id: g-undertow-post
+    args:
+      - --server.undertow.max-http-post-size=1024
+
+  - id: g-deprecated-post-size
+    args:
+      - --server.max-http-post-size=1024
+      - --server.tomcat.max-http-post-size=1024
+      - --server.jetty.max-http-post-size=1024
+
+  - id: g-tomcat-part-header
+    args:
+      - --server.tomcat.max-part-header-size=64
+
+  - id: g-tomcat-part-count
+    args:
+      - --server.tomcat.max-part-count=2
+
+  - id: g-jetty-form-keys
+    args:
+      - --server.jetty.max-form-keys=2
+
+  - id: g-undertow-parameters
+    args:
+      - --server.undertow.max-parameters=2
+
+  - id: g-tomcat-connection-timeout
+    args:
+      - --server.tomcat.connection-timeout=1s
+
+  - id: g-jetty-connection-idle-timeout
+    args:
+      - --server.jetty.connection-idle-timeout=1s
+
+  - id: g-undertow-no-request-timeout
+    args:
+      - --server.undertow.no-request-timeout=1s
+
+  - id: g-connection-timeout
+    args:
+      - --server.connection-timeout=1s
+
+  - id: g-deprecated-header-size
+    args:
+      - --server.max-http-header-size=1024
+
+  - id: g-context-path-invalid
+    kind: STARTUP_FAILURE
+    args:
+      - --server.servlet.context-path=sbs
+
+properties:
+  - id: prop-server-header
+    title: server.server-header
+    scope: 通用
+    group: g-server-header
+    expected:
+      tomcat: 生效
+      jetty: 生效
+      undertow: 生效
+    note: 看响应里的 Server 头
+
+  - id: prop-error-include-message
+    title: server.error.include-message
+    scope: 通用
+    group: g-error-message
+    expected:
+      tomcat: 生效
+      jetty: 生效
+      undertow: 生效
+    note: 500 响应体里带不带异常消息
+
+  - id: prop-error-include-stacktrace
+    title: server.error.include-stacktrace
+    scope: 通用
+    group: g-error-stacktrace
+    expected:
+      tomcat: 生效
+      jetty: 生效
+      undertow: 生效
+    note: 500 响应体里带不带堆栈
+
+  - id: prop-error-whitelabel
+    title: server.error.whitelabel.enabled
+    scope: 通用
+    group: g-whitelabel
+    expected:
+      tomcat: 生效
+      jetty: 生效
+      undertow: 生效
+    note: 404 是 Boot 的白页还是容器自己的错误页
+
+  - id: prop-compression-enabled
+    title: server.compression.enabled
+    scope: 通用
+    group: g-compression
+    expected:
+      tomcat: 生效
+      jetty: 生效
+      undertow: 生效
+    note: "带上 Accept-Encoding: gzip 之后响应有没有被压"
+
+  - id: prop-servlet-context-path
+    title: server.servlet.context-path
+    scope: 通用
+    group: g-context-path
+    expected:
+      tomcat: 生效
+      jetty: 生效
+      undertow: 生效
+    note: 所有路径挪到 /sbs 下面
+
+  - id: prop-max-http-request-header-size
+    title: server.max-http-request-header-size
+    scope: 通用
+    group: g-header-size
+    expected:
+      tomcat: 生效
+      jetty: 生效
+      undertow: 生效
+    note: 发一个 4KB 的请求头，看还在不在
+
+  - id: prop-tomcat-max-http-form-post-size
+    title: server.tomcat.max-http-form-post-size
+    scope: 仅 tomcat
+    group: g-tomcat-form-post
+    expected:
+      tomcat: 生效
+      jetty: 无效
+      undertow: 无效
+    note: 发一个 64KB 的表单，看参数还在不在
+
+  - id: prop-jetty-max-http-form-post-size
+    title: server.jetty.max-http-form-post-size
+    scope: 仅 jetty
+    group: g-jetty-form-post
+    expected:
+      tomcat: 无效
+      jetty: 生效
+      undertow: 无效
+    note: 发一个 64KB 的表单，看参数还在不在
+
+  - id: prop-undertow-max-http-post-size
+    title: server.undertow.max-http-post-size
+    scope: 仅 undertow
+    group: g-undertow-post
+    expected:
+      tomcat: 无效
+      jetty: 无效
+      undertow: 生效
+    note: 发一个 64KB 的表单，看参数还在不在
+
+  - id: prop-max-http-post-size
+    title: server.max-http-post-size
+    scope: 通用（Boot 3.4 已废弃）
+    group: g-deprecated-post-size
+    expected:
+      tomcat: 无效
+      jetty: 无效
+      undertow: 无效
+    note: 属性已被删掉，配了也没人读
+
+  - id: prop-tomcat-max-http-post-size
+    title: server.tomcat.max-http-post-size
+    scope: 仅 tomcat（Boot 3.4 已废弃）
+    group: g-deprecated-post-size
+    expected:
+      tomcat: 无效
+      jetty: 无效
+      undertow: 无效
+    note: 属性已被删掉，配了也没人读
+
+  - id: prop-jetty-max-http-post-size
+    title: server.jetty.max-http-post-size
+    scope: 仅 jetty（Boot 3.4 已废弃）
+    group: g-deprecated-post-size
+    expected:
+      tomcat: 无效
+      jetty: 无效
+      undertow: 无效
+    note: 属性已被删掉，配了也没人读
+
+  - id: prop-tomcat-max-part-header-size
+    title: server.tomcat.max-part-header-size
+    scope: 仅 tomcat
+    group: g-tomcat-part-header
+    expected:
+      tomcat: 生效
+      jetty: 无效
+      undertow: 无效
+    note: part 头上限，超了就拒
+
+  - id: prop-tomcat-max-part-count
+    title: server.tomcat.max-part-count
+    scope: 仅 tomcat
+    group: g-tomcat-part-count
+    expected:
+      tomcat: 生效
+      jetty: 无效
+      undertow: 无效
+    note: part 个数上限，超了就拒
+
+  - id: prop-jetty-max-form-keys
+    title: server.jetty.max-form-keys
+    scope: 仅 jetty
+    group: g-jetty-form-keys
+    expected:
+      tomcat: 无效
+      jetty: 生效
+      undertow: 无效
+    note: 表单参数个数上限，超了就拒
+
+  - id: prop-undertow-max-parameters
+    title: server.undertow.max-parameters
+    scope: 仅 undertow
+    group: g-undertow-parameters
+    expected:
+      tomcat: 无效
+      jetty: 无效
+      undertow: 生效
+    note: 表单参数个数上限，超了就拒
+
+  - id: prop-tomcat-connection-timeout
+    title: server.tomcat.connection-timeout
+    scope: 仅 tomcat
+    group: g-tomcat-connection-timeout
+    expected:
+      tomcat: 生效
+      jetty: 无效
+      undertow: 无效
+    note: 空连接多久被掐断
+
+  - id: prop-jetty-connection-idle-timeout
+    title: server.jetty.connection-idle-timeout
+    scope: 仅 jetty
+    group: g-jetty-connection-idle-timeout
+    expected:
+      tomcat: 无效
+      jetty: 生效
+      undertow: 无效
+    note: 空连接多久被掐断
+
+  - id: prop-undertow-no-request-timeout
+    title: server.undertow.no-request-timeout
+    scope: 仅 undertow
+    group: g-undertow-no-request-timeout
+    expected:
+      tomcat: 无效
+      jetty: 无效
+      undertow: 生效
+    note: 空连接多久被掐断
+
+  - id: prop-connection-timeout
+    title: server.connection-timeout
+    scope: 通用（Boot 3.4 已废弃）
+    group: g-connection-timeout
+    expected:
+      tomcat: 无效
+      jetty: 无效
+      undertow: 无效
+    note: 属性已被删掉，配了也没人读
+
+  - id: prop-max-http-header-size
+    title: server.max-http-header-size
+    scope: 通用（Boot 3.4 已废弃）
+    group: g-deprecated-header-size
+    expected:
+      tomcat: 无效
+      jetty: 无效
+      undertow: 无效
+    note: 属性已被删掉，配了也没人读
+
+  - id: prop-servlet-context-path-invalid
+    title: server.servlet.context-path（值不合法）
+    scope: 通用
+    group: g-context-path-invalid
+    expected:
+      tomcat: 起不来
+      jetty: 起不来
+      undertow: 起不来
+    match: ContextPath must start with
+    note: 少了开头的斜杠，容器直接启动失败

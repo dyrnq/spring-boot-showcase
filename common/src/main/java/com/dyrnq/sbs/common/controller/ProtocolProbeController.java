@@ -89,6 +89,18 @@ public class ProtocolProbeController {
     }
 
     /**
+     * 故意抛异常，用来观察错误响应体里带不带 message 和堆栈。
+     *
+     * <p>异常消息特意用一个路径里不会出现的字符串，
+     * 这样"响应体里出现了它"就只可能是 {@code server.error.include-message} 生效了，
+     * 而不是被 {@code server.error.include-path} 默认带的 path 字段蹭到。</p>
+     */
+    @GetMapping(value = "/probe/boom", produces = MediaType.TEXT_PLAIN_VALUE)
+    public String boom() {
+        throw new IllegalStateException("sbs-probe-boom");
+    }
+
+    /**
      * 慢响应，用来观察优雅停机时在途请求的命运。
      */
     @GetMapping(value = "/probe/slow", produces = MediaType.TEXT_PLAIN_VALUE)
